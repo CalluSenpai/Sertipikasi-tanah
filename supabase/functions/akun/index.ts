@@ -46,6 +46,7 @@ async function daftar(isi: Record<string, unknown>) {
     if (sidikKode) await rpc("batal_undangan", { p_sidik: sidikKode });
     if (error.code === "email_exists" || /already/i.test(error.message)) return tolak("Email ini sudah terdaftar. Silakan masuk.", 409);
     if (error.code === "weak_password") return tolak("Kata sandi terlalu mudah ditebak. Pakai yang lebih panjang.");
+    if (error.code === "validation_failed" || error.code === "email_address_invalid") return tolak("Alamat email belum benar");
     console.error("createUser", error.code, error.message);
     return tolak("Akun belum bisa dibuat. Coba lagi sebentar lagi.", 500);
   }
