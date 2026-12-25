@@ -26,6 +26,8 @@
   --stabilo: #fff0a6;
   --stabilo-garis: #c99a00;
   --bahaya: #b3261e;
+  --kel: #c0311f;
+  --kec: #2450c8;
   --bahaya-latar: #fbe9e7;
   --baik: #0b7a4b;
 
@@ -58,6 +60,8 @@
     --stabilo: #4a3f10;
     --stabilo-garis: #d9ab1f;
     --bahaya: #ff9d94;
+    --kel: #ff9d8f;
+    --kec: #93b6ff;
     --bahaya-latar: #3b1d1b;
     --baik: #5fd3a0;
 
@@ -211,11 +215,12 @@ input::placeholder, textarea::placeholder { color: var(--tinta-3); opacity: 1; }
 .lajur.tujuan { background: color-mix(in srgb, var(--warna) 24%, var(--lembar)); }
 
 .kartu {
-  position: absolute; left: 0; right: 0; top: 0; width: 100%; height: 96px; padding: 9px 11px 8px;
-  display: grid; grid-template: "kib luas" auto "nomor nomor" auto "guna guna" 1fr / minmax(0, 1fr) auto; gap: 1px 12px; text-align: left;
+  position: absolute; left: 0; right: 0; top: 0; width: 100%; height: 98px; padding: 9px 11px 8px;
+  display: grid; grid-template: "kib luas" auto "nomor nomor" auto "guna guna" auto "lokasi lokasi" auto / minmax(0, 1fr) auto; align-content: start; gap: 1px 12px; text-align: left;
   background: var(--lembar); border: 1px solid var(--garis); border-radius: 6px;
   touch-action: pan-x pan-y; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
 }
+.kartu.dua { height: 117px; } /* namanya dua baris */
 .boleh-geser .kartu { cursor: grab; }
 .kartu:hover { border-color: var(--garis-kuat); }
 .kartu .kib, .kartu .nomor, .kartu .luas { font-size: 13px; line-height: 1.3; color: var(--tinta-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -227,16 +232,20 @@ input::placeholder, textarea::placeholder { color: var(--tinta-3); opacity: 1; }
 .nomor-laci + h2 { margin-top: 5px; }
 /* kolom lebar: luas di samping nama. Kolom sempit: di kanan atas, supaya nama dapat satu baris penuh */
 @container (min-width: 260px) {
-  .kartu { grid-template: "kib kib" auto "nomor nomor" auto "guna luas" 1fr / minmax(0, 1fr) auto; }
+  .kartu { grid-template: "kib kib" auto "nomor nomor" auto "guna luas" auto "lokasi lokasi" auto / minmax(0, 1fr) auto; }
   .kartu .luas { text-align: right; padding-top: 5px; }
 }
-.kartu .guna { grid-area: guna; align-self: start; margin-top: 3px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-weight: 600; font-size: 15px; line-height: 1.27; overflow-wrap: anywhere; }
+.kartu .guna { grid-area: guna; align-self: start; margin-top: 3px; display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; font-weight: 600; font-size: 15px; line-height: 1.27; overflow-wrap: anywhere; }
+.kartu.dua .guna { -webkit-line-clamp: 2; }
+.kartu .lokasi { grid-area: lokasi; display: flex; gap: 10px; margin-top: 2px; font-size: 13px; line-height: 1.3; font-weight: 500; white-space: nowrap; }
+.kartu .kel { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--kel); }
+.kartu .kec { flex: none; color: var(--kec); }
 .kartu.dipilih { background: var(--stabilo); border-color: var(--stabilo-garis); }
 .kartu.dibuka { border-color: var(--tinta); box-shadow: inset 0 0 0 1px var(--tinta); }
 .kartu.diangkat { opacity: .35; }
 .kartu.baru { animation: tiba 1.8s ease-out; }
 @keyframes tiba { from { background: var(--stabilo); border-color: var(--stabilo-garis); } }
-.hantu.lebar { grid-template: "kib kib" auto "nomor nomor" auto "guna luas" 1fr / minmax(0, 1fr) auto; }
+.hantu.lebar { grid-template: "kib kib" auto "nomor nomor" auto "guna luas" auto "lokasi lokasi" auto / minmax(0, 1fr) auto; }
 .hantu.lebar .luas { padding-top: 5px; }
 .hantu { position: fixed; z-index: 60; left: 0; top: 0; right: auto; pointer-events: none; box-shadow: var(--bayang); border-color: var(--tinta-2); }
 .hantu .jumlah { position: absolute; top: -11px; right: -9px; min-width: 26px; padding: 3px 8px; border-radius: 14px; background: var(--aksi); color: var(--aksi-teks); font-weight: 700; font-size: 14px; text-align: center; }

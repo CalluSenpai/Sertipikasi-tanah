@@ -510,20 +510,29 @@ addEventListener("hashchange", rute);
 // Hanya baris yang terlihat yang digambar, supaya ribuan bidang tetap ringan di HP
 class DaftarMaya {
   constructor({ buat, isi, tinggi, sela = 4 }) {
-    Object.assign(this, { buat, isiBaris: isi, tinggi, sela, daftar: [], simpul: new Map(), baru: new Set() });
+    Object.assign(this, { buat, isiBaris: isi, tinggi, sela, daftar: [], letak: [0], lebar: 0, simpul: new Map(), baru: new Set() });
     this.isi = h("div.isi-maya");
   }
   pasang(gulir) {
     this.gulir = gulir;
     gulir.addEventListener("scroll", () => this.gambar(), { passive: true });
-    new ResizeObserver(() => this.gambar()).observe(gulir);
+    new ResizeObserver(() => { const ubah = gulir.clientWidth !== this.lebar; if (ubah) this.ukur(); this.gambar(ubah); }).observe(gulir);
   }
-  atur(daftar) { this.daftar = daftar; this.isi.hidden = !daftar.length; this.gambar(true); }
+  atur(daftar) { this.daftar = daftar; this.isi.hidden = !daftar.length; this.ukur(); this.gambar(true); }
+  ukur() { // letak atas tiap baris, karena tingginya bisa berbeda
+    this.lebar = this.gulir.clientWidth;
+    let y = 0;
+    this.letak = [0, ...this.daftar.map((k) => (y += this.tinggi(k)))];
+    this.isi.style.height = `${y}px`;
+  }
+  barisDi(y) { // baris yang memuat posisi y
+    let a = 0, b = this.daftar.length;
+    while (a < b) { const m = (a + b) >> 1; if (this.letak[m + 1] <= y) a = m + 1; else b = m; }
+    return a;
+  }
   gambar(paksa = false) {
-    const t = this.tinggi();
-    this.isi.style.height = `${this.daftar.length * t}px`;
     const atas = this.gulir.scrollTop - this.isi.offsetTop, layar = this.gulir.clientHeight || 600;
-    const dari = Math.max(0, Math.floor(atas / t) - this.sela), sampai = Math.min(this.daftar.length, Math.ceil((atas + layar) / t) + this.sela);
+    const dari = Math.max(0, this.barisDi(atas) - this.sela), sampai = Math.min(this.daftar.length, this.barisDi(atas + layar) + 1 + this.sela);
     const tampak = new Set();
     for (let i = dari; i < sampai; i++) {
       const k = this.daftar[i];
@@ -532,14 +541,14 @@ class DaftarMaya {
       if (!el) { el = this.buat(k); this.simpul.set(k.id, el); this.isi.append(el); this.isiBaris(el, k, i); }
       else if (paksa) this.isiBaris(el, k, i);
       if (this.baru.delete(k.id)) { el.classList.remove("baru"); void el.offsetWidth; el.classList.add("baru"); }
-      el.style.transform = `translateY(${i * t}px)`;
+      el.style.transform = `translateY(${this.letak[i]}px)`;
     }
     for (const [id, el] of this.simpul) if (!tampak.has(id)) { el.remove(); this.simpul.delete(id); }
   }
   tunjukkan(id) {
     const i = this.daftar.findIndex((k) => k.id === id);
     if (i < 0) return;
-    const t = this.tinggi(), y = i * t;
+    const y = this.letak[i], t = this.letak[i + 1] - y;
     if (y < this.gulir.scrollTop || y > this.gulir.scrollTop + this.gulir.clientHeight - this.isi.offsetTop - t) this.gulir.scrollTop = Math.max(0, y - t);
     this.gambar();
   }
@@ -601,7 +610,14 @@ const bacaSaring = (f, p, urutan, urutAwal) => Object.assign(f, { q: p.q || "", 
 
 // ================================================================ papan berkas per tahun
 
-const TINGGI = 104; // tinggi satu kartu termasuk jaraknya
+// Kartu yang namanya tidak muat satu baris dibuat lebih tinggi. Lebar tiap teks diukur sekali saja.
+const kanvas = document.createElement("canvas").getContext("2d"), lebarTeks = new Map();
+function ukurTeks(teks, huruf) {
+  const kunci = `${huruf}|${teks}`;
+  if (!lebarTeks.has(kunci)) { kanvas.font = `${huruf} Overpass, system-ui, sans-serif`; lebarTeks.set(kunci, kanvas.measureText(teks).width); }
+  return lebarTeks.get(kunci);
+}
+document.fonts?.addEventListener?.("loadingdone", () => { lebarTeks.clear(); siarkan([]); });
 const URUTAN = {
   terakhir: ["Terakhir digeser", (a, b) => b.pada - a.pada || a.urut - b.urut],
   kib: ["KIB ID", (a, b) => a.urut - b.urut || susunan.compare(a.id, b.id)],
@@ -614,7 +630,7 @@ const URUTAN = {
 class Lajur {
   constructor(tahap, tahun, papan) {
     this.tahap = tahap; this.tahun = tahun; this.papan = papan;
-    this.maya = new DaftarMaya({ buat: (k) => h("button.kartu", { type: "button", data: { id: k.id } }), isi: papan.isiKartu, tinggi: () => TINGGI });
+    this.maya = new DaftarMaya({ buat: (k) => h("button.kartu", { type: "button", data: { id: k.id } }), isi: papan.isiKartu, tinggi: (k) => (this.duaBaris(k) ? 125 : 106) }); // termasuk jarak 8 px
     this.kosong = h("p.kosong", { hidden: true });
     this.gulir = h("div.gulir", { tabindex: "-1" }, this.kosong, this.maya.isi);
     this.jumlah = h("span.angka"); this.nama = h("h2"); this.luas = h("span"); this.semua = h("button.tautan", { type: "button", onclick: () => papan.pilihSemua(this) }, "Pilih semua");
@@ -622,6 +638,9 @@ class Lajur {
     this.maya.pasang(this.gulir);
   }
   get daftar() { return this.maya.daftar; }
+  duaBaris(k) { // 40 = jarak tepi lajur dan tepi kartu. Di lajur lebar, luas ada di samping nama
+    return ukurTeks(k.guna, "600 15px") > this.gulir.clientWidth - 40 - (this.el.clientWidth >= 260 ? ukurTeks(m2(k.luas).replace(/\d/g, "0"), "400 13px") + 12 : 0) - 2; // angkanya dicetak sama lebar
+  }
   atur(daftar, total) {
     const nama = namaTahap(this.tahap, this.tahun);
     this.nama.textContent = nama;
@@ -641,7 +660,9 @@ function HalamanPapan(param, tahun) {
   const f = { ...SARING_KOSONG, urut: "terakhir" };
   const papan = { modePilih: false, pilih: new Set(), terakhirDipilih: null };
   papan.isiKartu = (el, k) => {
-    ganti(el, h("span.kib", {}, berlabel("KIB ID", k.kib)), h("span.nomor", {}, berlabel("Nomor Berkas", k.berkas)), h("span.guna", {}, rapat(k.guna)), h("span.luas", {}, m2(k.luas)));
+    ganti(el, h("span.kib", {}, berlabel("KIB ID", k.kib)), h("span.nomor", {}, berlabel("Nomor Berkas", k.berkas)), h("span.guna", {}, rapat(k.guna)), h("span.luas", {}, m2(k.luas)),
+      h("span.lokasi", {}, h("span.kel", {}, k.kel === BELUM_DIISI ? "-" : k.kel), h("span.kec", {}, k.kec === BELUM_DIISI ? "-" : k.kec)));
+    el.classList.toggle("dua", Boolean(lajur[k.tahap]?.duaBaris(k)));
     el.classList.toggle("dipilih", papan.pilih.has(k.id));
     el.classList.toggle("dibuka", laciTerbuka === k.id);
     if (papan.modePilih) el.setAttribute("aria-pressed", String(papan.pilih.has(k.id))); else el.removeAttribute("aria-pressed");
@@ -718,7 +739,7 @@ function HalamanPapan(param, tahun) {
     const kotak = g.el.getBoundingClientRect();
     g.ox = g.x0 - kotak.left; g.oy = g.y0 - kotak.top;
     g.hantu = g.el.cloneNode(true);
-    g.hantu.className = `kartu hantu${lajur[g.dari].el.clientWidth >= 260 ? " lebar" : ""}`; g.hantu.style.width = `${kotak.width}px`; g.hantu.removeAttribute("data-id"); g.hantu.setAttribute("aria-hidden", "true");
+    g.hantu.className = `kartu hantu${lajur[g.dari].el.clientWidth >= 260 ? " lebar" : ""}${g.el.classList.contains("dua") ? " dua" : ""}`; g.hantu.style.width = `${kotak.width}px`; g.hantu.removeAttribute("data-id"); g.hantu.setAttribute("aria-hidden", "true");
     if (g.ids.length > 1) g.hantu.append(h("span.jumlah", {}, format0.format(g.ids.length)));
     document.body.append(g.hantu);
     document.body.classList.add("sedang-geser");
