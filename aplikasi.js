@@ -42,27 +42,53 @@ const tunda = (f, ms) => { let t; return (...a) => { clearTimeout(t); t = setTim
 // ================================================================ keadaan
 
 const TAHAP = ["kib_a", "rencana", "loket", "pengukuran", "php", "sertipikat"];
+const DI_BPN = ["loket", "pengukuran", "php"];
+const TAHUN_AWAL = 2026; // berkas di kertas kerja 2025-2026
 const DIGESER = "Digeser di papan";
 const BELUM_DIISI = "Belum diisi";
 const PERAN = { admin: "Admin", petugas: "Petugas", lihat: "Lihat saja" };
 
 const S = { saya: null, versi: 0, kartu: new Map(), sinkron: null, target: {}, tahunRencana: 2027, langsung: "menyambung", terakhirAmbil: 0, putus: false, menunggu: 0 };
 
-const namaTahap = (t) => ({ kib_a: "KIB A", rencana: `Rencana ${S.tahunRencana}`, loket: "Loket", pengukuran: "Pengukuran", php: "PHP", sertipikat: "Sertipikat" })[t] || t;
+const namaTahap = (t, tahun) => ({ kib_a: "KIB A", rencana: `Rencana ${tahun || S.tahunRencana}`, loket: "Loket", pengukuran: "Pengukuran", php: "PHP", sertipikat: "Sertipikat" })[t] || t;
 const bolehUbah = () => S.saya?.status === "aktif" && (S.saya.peran === "admin" || S.saya.peran === "petugas");
 const admin = () => S.saya?.status === "aktif" && S.saya.peran === "admin";
-const namaKib = (k) => (k.kib ? k.kib : k.berkas ? `Berkas ${k.berkas}` : "Tanpa KIB ID");
+const namaKib = (k) => k.kib || "Tanpa KIB ID";
+
+// Papan per tahun: 2026 langsung dari loket, tahun sesudahnya mulai dari rencana yang dipilih di KIB A
+const kolomPapan = (tahun) => TAHAP.filter((t) => t !== "kib_a" && (t !== "rencana" || tahun > TAHUN_AWAL));
+const daftarTahun = () => [...new Set([TAHUN_AWAL, S.tahunRencana, ...[...S.kartu.values()].map((k) => k.tahun).filter(Boolean)])].sort();
 
 function dariBaris([id, kib, guna, jenis, luas, kel, kec, tahap, rincian, berkas, digeser, sumber, , pada, rencana, berkasTahun]) {
-  const m = /^(\d+)(?:\.(\d+))?/.exec(kib || "");
+  const m = /^(\d+)(?:\.(\d+))?/.exec(kib || ""), nb = /^(\d+)\/(\d+)/.exec(berkas || "");
   return lengkapi({
     id, kib, guna, jenis, luas: luas === null ? null : Number(luas), kel: kel || BELUM_DIISI, kec: kec || BELUM_DIISI, tahap, rincian: rincian || BELUM_DIISI,
     berkas, digeser, sumber, pada: pada || 0, rencana, kk: Boolean(berkasTahun),
     urut: m ? Number(m[1]) * 1000 + Number(m[2] || 0) : Number.MAX_SAFE_INTEGER,
+    urutBerkas: nb ? Number(nb[2]) * 1e7 + Number(nb[1]) : Number.MAX_SAFE_INTEGER,
     cari: `${kib || ""} ${guna} ${kel || ""} ${kec || ""} ${berkas || ""}`.toLowerCase(),
   });
 }
-function lengkapi(k) { k.ket = k.digeser ? DIGESER : k.rincian; return k; }
+// Tahun papan tempat berkas ini berada. Kosong berarti hanya ada di daftar KIB A.
+function tahunBerkas(k) {
+  if (k.tahap === "kib_a") return null;
+  if (k.rencana || k.tahap === "rencana") return k.rencana || S.tahunRencana;
+  if (k.tahap === "sertipikat" && !k.kk && !k.digeser) return null; // sudah bersertipikat dari dulu
+  const th = Number(k.berkas?.split("/")[1]);
+  return th > TAHUN_AWAL && th <= S.tahunRencana ? th : TAHUN_AWAL;
+}
+function lengkapi(k) {
+  k.tahun = tahunBerkas(k);
+  k.ket = !k.digeser ? k.rincian : k.tahap === "kib_a" ? "Dikembalikan dari papan" : DIGESER;
+  k.status = k.tahap === "sertipikat" ? "sertipikat" : k.tahun ? String(k.tahun) : "belum";
+  return k;
+}
+// posisi dalam satu kalimat pendek, untuk tabel KIB A
+function posisiSingkat(k) {
+  if (k.tahap === "kib_a" || k.tahap === "sertipikat") return k.ket;
+  const nama = namaTahap(k.tahap, k.tahun);
+  return k.tahap === "rencana" || k.digeser || k.rincian === nama ? nama : `${nama}, ${/^[A-Z][a-z]/.test(k.rincian) ? k.rincian[0].toLowerCase() + k.rincian.slice(1) : k.rincian}`;
+}
 
 const pendengar = new Set();
 const siarkan = (ids) => { for (const f of [...pendengar]) f(ids); };
@@ -155,22 +181,26 @@ addEventListener("online", () => { if (S.saya?.status === "aktif") segarkan(); }
 
 // ---------------------------------------------------------------- memindahkan kartu
 
-async function pindahkan(ids, ke, { urungkan = false } = {}) {
+// Aturan yang sama dengan di database: spreadsheet tidak mengenal "rencana", jadi KIB A di sana dibaca sebagai rencana
+function ubahPosisi(k, ke, rencana) {
+  k.rencana = ke === "kib_a" ? null : ke === "rencana" ? rencana || S.tahunRencana : rencana === undefined ? k.rencana : rencana || null;
+  k.tahap = ke; k.pada = Math.floor(Date.now() / 1000);
+  k.digeser = ke !== (k.rencana && k.sumber === "kib_a" ? "rencana" : k.sumber);
+  lengkapi(k);
+}
+const kabarPindah = (nama, ke, dari) =>
+  ke === "rencana" ? `${nama} masuk ${namaTahap(ke)}` : ke !== "kib_a" ? `${nama} dipindahkan ke ${namaTahap(ke)}` : dari === "rencana" ? `${nama} dikeluarkan dari ${namaTahap(dari)}` : `${nama} dikembalikan ke KIB A`;
+
+async function pindahkan(ids, ke, { urungkan = false, rencana } = {}) {
   const asal = new Map();
   for (const id of ids) {
     const k = S.kartu.get(id);
     if (k && k.tahap !== ke) asal.set(id, { ...k });
   }
-  if (!asal.size) return;
-  if (asal.size > 100 && !urungkan && !(await tanya({ judul: `Pindahkan ${angka(asal.size)} bidang ke ${namaTahap(ke)}?`, tombol: "Pindahkan" }))) return;
+  if (!asal.size) return false;
+  if (asal.size > 100 && !urungkan && !(await tanya({ judul: ke === "rencana" ? `Masukkan ${angka(asal.size)} bidang ke ${namaTahap(ke)}?` : `Pindahkan ${angka(asal.size)} bidang ke ${namaTahap(ke)}?`, tombol: ke === "rencana" ? "Masukkan" : "Pindahkan" }))) return false;
 
-  const kini = Math.floor(Date.now() / 1000);
-  for (const id of asal.keys()) {
-    const k = S.kartu.get(id);
-    k.tahap = ke; k.pada = kini; k.digeser = ke !== k.sumber;
-    if (ke === "rencana") k.rencana = S.tahunRencana; else if (ke === "kib_a") k.rencana = null;
-    lengkapi(k);
-  }
+  for (const id of asal.keys()) ubahPosisi(S.kartu.get(id), ke, rencana);
   siarkan([...asal.keys()]);
 
   const daftar = [...asal.keys()];
@@ -178,26 +208,27 @@ async function pindahkan(ids, ke, { urungkan = false } = {}) {
   try {
     for (let i = 0; i < daftar.length; i += 1000) {
       const bagian = daftar.slice(i, i + 1000);
-      await rpc("pindah", { p_ids: bagian, p_ke: ke });
+      await rpc("pindah", rencana === undefined ? { p_ids: bagian, p_ke: ke } : { p_ids: bagian, p_ke: ke, p_rencana: rencana });
       selesai.push(...bagian);
     }
   } catch (e) {
     for (const [id, k] of asal) if (!selesai.includes(id)) S.kartu.set(id, k);
     siarkan(daftar);
     kabari(`${e.message} Kartunya dikembalikan ke posisi semula.`, { galat: true });
-    return;
+    return false;
   }
   segarkan();
-  if (urungkan) return;
-  const nama = asal.size === 1 ? [...asal.values()][0].guna : `${angka(asal.size)} bidang`;
-  kabari(`${nama} dipindahkan ke ${namaTahap(ke)}`, {
+  if (urungkan) return true;
+  const semua = [...asal.values()];
+  kabari(kabarPindah(asal.size === 1 ? semua[0].guna : `${angka(asal.size)} bidang`, ke, semua.every((k) => k.tahap === semua[0].tahap) ? semua[0].tahap : ""), {
     aksi: "Urungkan",
     lakukan: async () => {
-      const perAsal = kelompokkan([...asal.keys()], (id) => asal.get(id).tahap);
-      for (const [dari, isi] of perAsal) await pindahkan([...isi], dari, { urungkan: true });
+      // tahun rencananya ikut dikembalikan, supaya berkas 2026 tidak tertinggal di papan 2027
+      for (const isi of kelompokkan(daftar, (id) => `${asal.get(id).tahap} ${asal.get(id).rencana || 0}`).values()) await pindahkan(isi, asal.get(isi[0]).tahap, { urungkan: true, rencana: asal.get(isi[0]).rencana || 0 });
       kabari("Dikembalikan ke posisi semula");
     },
   });
+  return true;
 }
 function kelompokkan(daftar, f) {
   const m = new Map();
@@ -369,7 +400,7 @@ function kerangka() {
 }
 
 function gambarMenu(jalur) {
-  const butir = [["rekap", "Rekap"], ["berkas", "Daftar Berkas"], admin() && ["akun", "Akun"]].filter(Boolean);
+  const butir = [["rekap", "Rekap"], ["kib-a", "KIB A"], ...daftarTahun().map((th) => [`berkas-${th}`, `Berkas ${th}`]), admin() && ["akun", "Akun"]].filter(Boolean);
   ganti(bagianMenu, butir.map(([k, n]) => h("a", { href: `#/${k}`, "aria-current": jalur === k ? "page" : null }, n, k === "akun" && S.menunggu > 0 && h("span.lencana", { "aria-label": `${S.menunggu} menunggu` }, String(S.menunggu)))));
 }
 
@@ -455,7 +486,9 @@ function rute() {
   if (jalur === "atur-sandi" && param.token) return HalamanAturSandi(param);
   if (!S.saya) return jalur === "daftar" ? HalamanDaftar(param) : HalamanMasuk();
   if (S.saya.status !== "aktif") return HalamanMenunggu();
-  const halaman = { rekap: HalamanRekap, berkas: HalamanPapan, akun: admin() ? HalamanAkun : null }[jalur] || HalamanRekap;
+  if (jalur === "berkas") return void (history.replaceState(null, "", tulisAlamat(`berkas-${TAHUN_AWAL}`, param)), rute()); // alamat lama
+  const tahun = Number(/^berkas-(\d{4})$/.exec(jalur)?.[1]);
+  const halaman = tahun ? (p) => HalamanPapan(p, tahun) : { "kib-a": HalamanKib, akun: admin() ? HalamanAkun : null }[jalur] || HalamanRekap;
   const nama = halaman === HalamanRekap ? "rekap" : jalur;
   if (!wadah.querySelector(".rangka")) { kerangka(); tampilan = null; }
   gambarMenu(nama);
@@ -471,137 +504,175 @@ function rute() {
 }
 addEventListener("hashchange", rute);
 
-// ================================================================ daftar berkas (papan)
+// ================================================================ daftar maya dan saringan (dipakai papan dan KIB A)
 
-const TINGGI = 86; // tinggi satu kartu termasuk jaraknya
-const URUTAN = {
-  terakhir: ["Terakhir digeser", (a, b) => b.pada - a.pada || a.urut - b.urut],
-  kib: ["KIB ID", (a, b) => a.urut - b.urut || susunan.compare(a.id, b.id)],
-  lokasi: ["Kelurahan", (a, b) => susunan.compare(a.kec, b.kec) || susunan.compare(a.kel, b.kel) || susunan.compare(a.guna, b.guna)],
-  guna: ["Peruntukan A-Z", (a, b) => susunan.compare(a.guna, b.guna) || a.urut - b.urut],
-  luas: ["Luas terbesar", (a, b) => (b.luas ?? -1) - (a.luas ?? -1) || a.urut - b.urut],
-};
-
-const cocok = (k, f, kata) =>
-  (!f.kec || k.kec === f.kec) && (!f.kel || k.kel === f.kel) && (!f.jenis || k.jenis === f.jenis) &&
-  (!f.ket || (f.ket === "rencana" ? k.rencana === S.tahunRencana : k.ket === f.ket)) && kata.every((w) => k.cari.includes(w));
-
-class Lajur {
-  constructor(tahap, papan) {
-    this.tahap = tahap; this.papan = papan; this.daftar = []; this.simpul = new Map(); this.baru = new Set();
-    this.isi = h("div.isi-lajur");
-    this.kosong = h("p.kosong", { hidden: true });
-    this.gulir = h("div.gulir", { onscroll: () => this.gambar(), tabindex: "-1" }, this.kosong, this.isi);
-    this.jumlah = h("span.angka"); this.nama = h("h2"); this.luas = h("span"); this.semua = h("button.tautan", { type: "button", onclick: () => papan.pilihSemua(this) }, "Pilih semua");
-    this.el = h("section.lajur", { data: { tahap } }, h("div.plang", { data: { tahap } }, this.nama, this.jumlah), h("div.bawah-plang", {}, this.luas, this.semua), this.gulir);
-    new ResizeObserver(() => this.gambar()).observe(this.gulir);
+// Hanya baris yang terlihat yang digambar, supaya ribuan bidang tetap ringan di HP
+class DaftarMaya {
+  constructor({ buat, isi, tinggi, sela = 4 }) {
+    Object.assign(this, { buat, isiBaris: isi, tinggi, sela, daftar: [], simpul: new Map(), baru: new Set() });
+    this.isi = h("div.isi-maya");
   }
-  atur(daftar, total) {
-    this.daftar = daftar;
-    this.nama.textContent = namaTahap(this.tahap);
-    this.jumlah.textContent = format0.format(daftar.length);
-    this.el.setAttribute("aria-label", `${namaTahap(this.tahap)}, ${format0.format(daftar.length)} bidang`);
-    this.luas.textContent = daftar.length !== total ? `dari ${format0.format(total)} bidang` : daftar.length ? m2Bulat(daftar.reduce((n, k) => n + (k.luas || 0), 0)) : "";
-    this.semua.hidden = !this.papan.modePilih || !daftar.length;
-    this.isi.style.height = `${daftar.length * TINGGI}px`;
-    this.isi.hidden = !daftar.length;
-    this.kosong.hidden = daftar.length > 0;
-    this.kosong.textContent = total ? "Tidak ada yang cocok dengan pencarian ini." : this.tahap === "rencana" && bolehUbah() ? "Belum ada bidang. Geser kartu dari kolom KIB A ke sini, atau pakai Pilih banyak." : "Belum ada bidang.";
-    this.gambar(true);
+  pasang(gulir) {
+    this.gulir = gulir;
+    gulir.addEventListener("scroll", () => this.gambar(), { passive: true });
+    new ResizeObserver(() => this.gambar()).observe(gulir);
   }
+  atur(daftar) { this.daftar = daftar; this.isi.hidden = !daftar.length; this.gambar(true); }
   gambar(paksa = false) {
-    const atas = this.gulir.scrollTop, tinggi = this.gulir.clientHeight || 600;
-    const dari = Math.max(0, Math.floor(atas / TINGGI) - 4), sampai = Math.min(this.daftar.length, Math.ceil((atas + tinggi) / TINGGI) + 4);
+    const t = this.tinggi();
+    this.isi.style.height = `${this.daftar.length * t}px`;
+    const atas = this.gulir.scrollTop - this.isi.offsetTop, layar = this.gulir.clientHeight || 600;
+    const dari = Math.max(0, Math.floor(atas / t) - this.sela), sampai = Math.min(this.daftar.length, Math.ceil((atas + layar) / t) + this.sela);
     const tampak = new Set();
     for (let i = dari; i < sampai; i++) {
       const k = this.daftar[i];
       tampak.add(k.id);
       let el = this.simpul.get(k.id);
-      if (!el) { el = h("button.kartu", { type: "button", data: { id: k.id } }); this.simpul.set(k.id, el); this.isi.append(el); this.papan.isiKartu(el, k); }
-      else if (paksa) this.papan.isiKartu(el, k);
+      if (!el) { el = this.buat(k); this.simpul.set(k.id, el); this.isi.append(el); this.isiBaris(el, k, i); }
+      else if (paksa) this.isiBaris(el, k, i);
       if (this.baru.delete(k.id)) { el.classList.remove("baru"); void el.offsetWidth; el.classList.add("baru"); }
-      el.style.transform = `translateY(${i * TINGGI}px)`;
+      el.style.transform = `translateY(${i * t}px)`;
     }
     for (const [id, el] of this.simpul) if (!tampak.has(id)) { el.remove(); this.simpul.delete(id); }
   }
   tunjukkan(id) {
     const i = this.daftar.findIndex((k) => k.id === id);
     if (i < 0) return;
-    const y = i * TINGGI;
-    if (y < this.gulir.scrollTop || y > this.gulir.scrollTop + this.gulir.clientHeight - TINGGI) this.gulir.scrollTop = Math.max(0, y - TINGGI);
+    const t = this.tinggi(), y = i * t;
+    if (y < this.gulir.scrollTop || y > this.gulir.scrollTop + this.gulir.clientHeight - this.isi.offsetTop - t) this.gulir.scrollTop = Math.max(0, y - t);
     this.gambar();
   }
 }
 
-function HalamanPapan(param) {
-  document.title = "Daftar Berkas | SI-KIB";
-  const f = { q: "", kec: "", kel: "", jenis: "", ket: "", urut: "terakhir" };
-  const papan = { modePilih: false, pilih: new Set(), terakhirDipilih: null };
-  const lajur = Object.fromEntries(TAHAP.map((t) => [t, new Lajur(t, papan)]));
-  const sebelum = new Map();
+const nomorBidang = (k) => [k.kib, k.kib?.split(".")[0], k.berkas].filter(Boolean); // KIB induk mencakup pecahannya
+// Kata pencarian. Beberapa KIB ID atau nomor berkas sekaligus (ditempel dari spreadsheet) berarti cocok dengan salah satunya.
+function bacaCari(q) {
+  const kata = q.toLowerCase().replace(/(\d{3,}),(\d{1,2})(?=[\s;,]|$)/g, "$1.$2").split(/[\s;,]+/).filter(Boolean);
+  const ids = kata.length > 1 && kata.every((w) => /^\d+(\.\d+|\/20\d\d)?$/.test(w)) ? [...new Set(kata)] : null;
+  if (!ids) return { cocok: (k) => kata.every((w) => k.cari.includes(w)), ids };
+  const s = new Set(ids);
+  return { cocok: (k) => nomorBidang(k).some((x) => s.has(x)), ids };
+}
+const lolosSaring = (k, f) => (!f.kec || k.kec === f.kec) && (!f.kel || k.kel === f.kel) && (!f.jenis || k.jenis === f.jenis) && (!f.ket || k.ket === f.ket);
+const hitungUnik = (daftar, ambil) => {
+  const m = new Map(); for (const k of daftar) m.set(ambil(k), (m.get(ambil(k)) || 0) + 1);
+  return [...m].sort((a, b) => (a[0] === BELUM_DIISI) - (b[0] === BELUM_DIISI) || susunan.compare(a[0], b[0]));
+};
+const opsi = (d) => d.map(([v, n]) => h("option", { value: v }, `${v} (${format0.format(n)})`));
 
+const SARING_KOSONG = { q: "", kec: "", kel: "", jenis: "", ket: "" };
+function buatSaringan({ f, saatUbah, opsiKet, urutan, kanan = [] }) {
+  const pilihan = (nama, label) => h("select", { "aria-label": label, onchange: (e) => { f[nama] = e.target.value; if (nama === "kec") f.kel = ""; saatUbah(); } });
+  const isian = { kec: pilihan("kec", "Kecamatan"), kel: pilihan("kel", "Kelurahan"), jenis: pilihan("jenis", "Jenis peruntukan"), ket: pilihan("ket", "Keterangan") };
+  const urut = h("select.urut", { "aria-label": "Urutkan", onchange: () => { f.urut = urut.value; saatUbah(); } }, Object.entries(urutan).map(([v, [n]]) => h("option", { value: v }, `Urut: ${n}`)));
+  const cari = h("input", {
+    type: "search", placeholder: "Cari KIB ID, peruntukan, nomor berkas", title: "Beberapa KIB ID atau nomor berkas bisa dicari sekaligus, pisahkan dengan spasi", "aria-label": "Cari bidang",
+    oninput: tunda(() => { f.q = cari.value; saatUbah(); }, 120),
+    onpaste: (e) => { // satu kolom KIB ID dari spreadsheet: baris barunya dijadikan spasi
+      const teks = e.clipboardData?.getData("text/plain") || "";
+      if (!/[\n\t]/.test(teks.trim())) return;
+      e.preventDefault(); cari.setRangeText(teks.trim().replace(/\s+/g, " "), cari.selectionStart, cari.selectionEnd, "end"); cari.dispatchEvent(new Event("input"));
+    },
+  });
+  const bersih = h("button.tombol.polos", { type: "button", hidden: true, onclick: () => { Object.assign(f, SARING_KOSONG); cari.value = ""; saatUbah(); } }, "Hapus saringan");
+  const el = h("div.saringan", { role: "search" }, h("div.cari", {}, cari), h("button.tombol.tombol-saring", { type: "button", onclick: () => el.classList.toggle("terbuka") }, "Saring"),
+    isian.kec, isian.kel, isian.jenis, isian.ket, bersih, h("div.ujung", {}, urut, kanan));
+  return {
+    el,
+    tulis: () => { cari.value = f.q; },
+    isi(semua) {
+      const pasang = (nama, kosong, daftar) => {
+        if (f[nama] && !daftar.some(([v]) => v === f[nama])) daftar = [...daftar, [f[nama], 0]];
+        ganti(isian[nama], h("option", { value: "" }, kosong), opsi(daftar));
+      };
+      pasang("kec", "Kecamatan", hitungUnik(semua, (k) => k.kec));
+      pasang("kel", "Kelurahan", hitungUnik(f.kec ? semua.filter((k) => k.kec === f.kec) : semua, (k) => k.kel));
+      pasang("jenis", "Jenis", hitungUnik(semua, (k) => k.jenis));
+      ganti(isian.ket, h("option", { value: "" }, "Keterangan"), opsiKet(semua));
+      if (f.ket && ![...isian.ket.options].some((o) => o.value === f.ket)) isian.ket.append(opsi([[f.ket, 0]])[0]);
+      for (const [nama, s] of Object.entries(isian)) { s.value = f[nama]; s.classList.toggle("terisi", Boolean(f[nama])); }
+      urut.value = f.urut;
+      bersih.hidden = !Object.keys(SARING_KOSONG).some((n) => f[n]);
+    },
+  };
+}
+const bacaSaring = (f, p, urutan, urutAwal) => Object.assign(f, { q: p.q || "", kec: p.kec || "", kel: p.kel || "", jenis: p.jenis || "", ket: p.ket || "", urut: urutan[p.urut] ? p.urut : urutAwal });
+
+// ================================================================ papan berkas per tahun
+
+const tinggiKartu = (lebarLajur) => (lebarLajur >= 260 ? 86 : 104); // termasuk jaraknya. Batas 260 sama dengan di gaya.css
+const URUTAN = {
+  terakhir: ["Terakhir digeser", (a, b) => b.pada - a.pada || a.urut - b.urut],
+  kib: ["KIB ID", (a, b) => a.urut - b.urut || susunan.compare(a.id, b.id)],
+  berkas: ["Nomor berkas", (a, b) => a.urutBerkas - b.urutBerkas || a.urut - b.urut],
+  lokasi: ["Kelurahan", (a, b) => susunan.compare(a.kec, b.kec) || susunan.compare(a.kel, b.kel) || susunan.compare(a.guna, b.guna)],
+  guna: ["Peruntukan A-Z", (a, b) => susunan.compare(a.guna, b.guna) || a.urut - b.urut],
+  luas: ["Luas terbesar", (a, b) => (b.luas ?? -1) - (a.luas ?? -1) || a.urut - b.urut],
+};
+
+class Lajur {
+  constructor(tahap, tahun, papan) {
+    this.tahap = tahap; this.tahun = tahun; this.papan = papan;
+    this.maya = new DaftarMaya({ buat: (k) => h("button.kartu", { type: "button", data: { id: k.id } }), isi: papan.isiKartu, tinggi: () => tinggiKartu(this.el.clientWidth) });
+    this.kosong = h("p.kosong", { hidden: true });
+    this.gulir = h("div.gulir", { tabindex: "-1" }, this.kosong, this.maya.isi);
+    this.jumlah = h("span.angka"); this.nama = h("h2"); this.luas = h("span"); this.semua = h("button.tautan", { type: "button", onclick: () => papan.pilihSemua(this) }, "Pilih semua");
+    this.el = h("section.lajur", { data: { tahap } }, h("div.plang", { data: { tahap } }, this.nama, this.jumlah), h("div.bawah-plang", {}, this.luas, this.semua), this.gulir);
+    this.maya.pasang(this.gulir);
+  }
+  get daftar() { return this.maya.daftar; }
+  atur(daftar, total) {
+    const nama = namaTahap(this.tahap, this.tahun);
+    this.nama.textContent = nama;
+    this.jumlah.textContent = format0.format(daftar.length);
+    this.el.setAttribute("aria-label", `${nama}, ${format0.format(daftar.length)} bidang`);
+    this.luas.textContent = daftar.length !== total ? `dari ${format0.format(total)} bidang` : daftar.length ? m2Bulat(daftar.reduce((n, k) => n + (k.luas || 0), 0)) : "";
+    this.semua.hidden = !this.papan.modePilih || !daftar.length;
+    this.kosong.hidden = daftar.length > 0;
+    ganti(this.kosong, total ? "Tidak ada yang cocok dengan pencarian ini." : ["Belum ada bidang. ", this.tahap === "rencana" && bolehUbah() && h("a", { href: "#/kib-a" }, "Pilih dari KIB A")]);
+    this.maya.atur(daftar);
+  }
+}
+
+function HalamanPapan(param, tahun) {
+  document.title = `Berkas ${tahun} | SI-KIB`;
+  const KOLOM = kolomPapan(tahun);
+  const f = { ...SARING_KOSONG, urut: "terakhir" };
+  const papan = { modePilih: false, pilih: new Set(), terakhirDipilih: null };
   papan.isiKartu = (el, k) => {
-    ganti(el, h("span.baris", {}, h("span.kib", {}, namaKib(k)), h("span", {}, m2(k.luas))), h("span.guna", {}, rapat(k.guna)));
+    ganti(el, h("span.kib", {}, namaKib(k)), h("span.nomor", { title: k.berkas ? "Nomor berkas" : null }, k.berkas || (DI_BPN.includes(k.tahap) ? "Belum bernomor" : "")), h("span.guna", {}, rapat(k.guna)), h("span.luas", {}, m2(k.luas)));
     el.classList.toggle("dipilih", papan.pilih.has(k.id));
     el.classList.toggle("dibuka", laciTerbuka === k.id);
     if (papan.modePilih) el.setAttribute("aria-pressed", String(papan.pilih.has(k.id))); else el.removeAttribute("aria-pressed");
   };
+  const lajur = Object.fromEntries(KOLOM.map((t) => [t, new Lajur(t, tahun, papan)]));
+  const lajurKartu = (id) => { const k = S.kartu.get(id); return k?.tahun === tahun ? lajur[k.tahap] : undefined; };
+  const milik = () => [...S.kartu.values()].filter((k) => k.tahun === tahun);
+  const sebelum = new Map();
 
-  // ---- saringan
-  const pilihan = (nama, label) => h("select", { "aria-label": label, onchange: (e) => { f[nama] = e.target.value; if (nama === "kec") f.kel = ""; simpanAlamat(); hitung(); } });
-  const isian = { kec: pilihan("kec", "Kecamatan"), kel: pilihan("kel", "Kelurahan"), jenis: pilihan("jenis", "Jenis peruntukan"), ket: pilihan("ket", "Keterangan"), urut: pilihan("urut", "Urutkan") };
-  const cari = h("input", { type: "search", placeholder: "Cari KIB ID, peruntukan, nomor berkas", "aria-label": "Cari bidang", oninput: tunda(() => { f.q = cari.value; simpanAlamat(); hitung(); }, 120) });
   const tombolPilih = h("button.tombol", { type: "button", "aria-pressed": "false", onclick: () => aturModePilih(!papan.modePilih) }, "Pilih banyak");
-  const tombolBersih = h("button.tombol.polos", { type: "button", hidden: true, onclick: () => { Object.assign(f, { q: "", kec: "", kel: "", jenis: "", ket: "" }); cari.value = ""; simpanAlamat(); hitung(); } }, "Hapus saringan");
-  const saringan = h("div.saringan", { role: "search" }, h("div.cari", {}, cari),
-    h("button.tombol.tombol-saring", { type: "button", onclick: () => saringan.classList.toggle("terbuka") }, "Saring"),
-    isian.kec, isian.kel, isian.jenis, isian.ket, tombolBersih, h("div.ujung", {}, isian.urut, bolehUbah() && tombolPilih));
-
-  const simpanAlamat = () => history.replaceState(history.state, "", tulisAlamat("berkas", { ...f, urut: f.urut === "terakhir" ? "" : f.urut, id: laciTerbuka }));
-
-  function isiPilihan() {
-    const semua = [...S.kartu.values()];
-    const unik = (ambil, daftar = semua) => {
-      const m = new Map(); for (const k of daftar) m.set(ambil(k), (m.get(ambil(k)) || 0) + 1);
-      return [...m].sort((a, b) => (a[0] === BELUM_DIISI) - (b[0] === BELUM_DIISI) || susunan.compare(a[0], b[0]));
-    };
-    const isi = (el, nama, kosong, daftar) => {
-      const opsi = [h("option", { value: "" }, kosong), ...daftar.map(([v, n]) => h("option", { value: v }, `${v} (${format0.format(n)})`))];
-      if (f[nama] && !daftar.some(([v]) => v === f[nama])) opsi.push(h("option", { value: f[nama] }, `${f[nama]} (0)`));
-      ganti(el, opsi); el.value = f[nama]; el.classList.toggle("terisi", Boolean(f[nama]));
-    };
-    isi(isian.kec, "kec", "Kecamatan", unik((k) => k.kec));
-    isi(isian.kel, "kel", "Kelurahan", unik((k) => k.kel, f.kec ? semua.filter((k) => k.kec === f.kec) : semua));
-    isi(isian.jenis, "jenis", "Jenis", unik((k) => k.jenis));
-    // keterangan dikelompokkan per kolom
-    const perTahap = TAHAP.map((t) => [t, unik((k) => k.ket, semua.filter((k) => k.tahap === t && k.ket !== DIGESER))]).filter(([, d]) => d.length);
-    const digeser = semua.filter((k) => k.digeser).length, rencana = semua.filter((k) => k.rencana === S.tahunRencana).length;
-    ganti(isian.ket, h("option", { value: "" }, "Keterangan"),
-      h("option", { value: "rencana" }, `Rencana ${S.tahunRencana}, semua kolom (${format0.format(rencana)})`),
-      h("option", { value: DIGESER }, `${DIGESER} (${format0.format(digeser)})`),
-      perTahap.map(([t, d]) => h("optgroup", { label: namaTahap(t) }, d.map(([v, n]) => h("option", { value: v }, `${v} (${format0.format(n)})`)))));
-    isian.ket.value = f.ket; isian.ket.classList.toggle("terisi", Boolean(f.ket));
-    if (!isian.urut.options.length) ganti(isian.urut, Object.entries(URUTAN).map(([v, [n]]) => h("option", { value: v }, `Urut: ${n}`)));
-    isian.urut.value = f.urut;
-    tombolBersih.hidden = !(f.q || f.kec || f.kel || f.jenis || f.ket);
-  }
+  const saringan = buatSaringan({
+    f, urutan: URUTAN, kanan: bolehUbah() && tombolPilih, saatUbah: () => { simpanAlamat(); hitung(); },
+    opsiKet: (semua) => { // dikelompokkan per kolom
+      const digeser = semua.filter((k) => k.ket === DIGESER).length;
+      return [digeser > 0 && opsi([[DIGESER, digeser]]), KOLOM.map((t) => [t, hitungUnik(semua.filter((k) => k.tahap === t && k.ket !== DIGESER), (k) => k.ket)]).filter(([, d]) => d.length).map(([t, d]) => h("optgroup", { label: namaTahap(t, tahun) }, opsi(d)))];
+    },
+  });
+  const simpanAlamat = () => history.replaceState(history.state, "", tulisAlamat(`berkas-${tahun}`, { ...f, urut: f.urut === "terakhir" ? "" : f.urut, id: laciTerbuka }));
 
   function hitung(berubah) {
-    isiPilihan();
-    const kata = f.q.toLowerCase().split(/\s+/).filter(Boolean);
-    const kolom = Object.fromEntries(TAHAP.map((t) => [t, []]));
-    const total = Object.fromEntries(TAHAP.map((t) => [t, 0]));
-    for (const k of S.kartu.values()) { total[k.tahap]++; if (cocok(k, f, kata)) kolom[k.tahap].push(k); }
-    const banding = (URUTAN[f.urut] || URUTAN.terakhir)[1];
+    const semua = milik(), { cocok } = bacaCari(f.q);
+    saringan.isi(semua);
+    const kolom = Object.fromEntries(KOLOM.map((t) => [t, []])), total = Object.fromEntries(KOLOM.map((t) => [t, 0]));
+    for (const k of semua) { if (!lajur[k.tahap]) continue; total[k.tahap]++; if (lolosSaring(k, f) && cocok(k)) kolom[k.tahap].push(k); }
     // kartu yang baru pindah kolom diberi tanda sebentar
-    if (berubah) for (const id of berubah) { const k = S.kartu.get(id); if (k && sebelum.has(id) && sebelum.get(id) !== k.tahap) lajur[k.tahap].baru.add(id); }
-    for (const t of TAHAP) lajur[t].atur(kolom[t].sort(banding), total[t]);
-    sebelum.clear(); for (const k of S.kartu.values()) sebelum.set(k.id, k.tahap);
-    for (const id of papan.pilih) if (!S.kartu.has(id)) papan.pilih.delete(id);
+    if (berubah) for (const id of berubah) { const l = lajurKartu(id); if (l && sebelum.get(id) !== l.tahap) l.maya.baru.add(id); }
+    for (const t of KOLOM) lajur[t].atur(kolom[t].sort(URUTAN[f.urut][1]), total[t]);
+    sebelum.clear(); for (const k of semua) sebelum.set(k.id, k.tahap);
+    for (const id of papan.pilih) if (!lajurKartu(id)) papan.pilih.delete(id);
     gambarBilah();
   }
-  const gambarSemua = () => { for (const t of TAHAP) lajur[t].gambar(true); };
-  papan.gambarSemua = gambarSemua;
+  const gambarSemua = () => { for (const t of KOLOM) lajur[t].maya.gambar(true); };
 
   // ---- memilih banyak kartu
   const bilah = h("div.bilah-pilih", { hidden: true, role: "region", "aria-label": "Bidang terpilih" });
@@ -610,9 +681,10 @@ function HalamanPapan(param) {
     if (!nyala) { papan.pilih.clear(); papan.terakhirDipilih = null; }
     tombolPilih.setAttribute("aria-pressed", String(nyala));
     tombolPilih.textContent = nyala ? "Selesai memilih" : "Pilih banyak";
-    for (const t of TAHAP) lajur[t].semua.hidden = !nyala || !lajur[t].daftar.length;
+    for (const t of KOLOM) lajur[t].semua.hidden = !nyala || !lajur[t].daftar.length;
     gambarSemua(); gambarBilah();
   }
+  const pindahkanPilihan = async (ke) => { if (await pindahkan([...papan.pilih], ke)) aturModePilih(false); };
   function gambarBilah() {
     bilah.hidden = !papan.modePilih;
     document.body.classList.toggle("ada-bilah", papan.modePilih);
@@ -620,7 +692,8 @@ function HalamanPapan(param) {
     const n = papan.pilih.size;
     let luas = 0; for (const id of papan.pilih) luas += S.kartu.get(id)?.luas || 0;
     ganti(bilah, h("span", {}, n ? h("strong", {}, `${format0.format(n)} bidang dipilih`) : "Tekan kartu yang mau dipindahkan", n > 0 && `, ${m2Bulat(luas)}`),
-      n > 0 && h("div.ke", {}, "Pindahkan ke", TAHAP.map((t) => h("button.plang.plang-kecil", { type: "button", data: { tahap: t }, onclick: async () => { const ids = [...papan.pilih]; await pindahkan(ids, t); if (ids.some((id) => S.kartu.get(id)?.tahap === t)) aturModePilih(false); } }, namaTahap(t)))));
+      n > 0 && h("div.ke", {}, "Pindahkan ke", KOLOM.map((t) => h("button.plang.plang-kecil", { type: "button", data: { tahap: t }, onclick: () => pindahkanPilihan(t) }, namaTahap(t, tahun))),
+        h("button.tombol", { type: "button", onclick: () => pindahkanPilihan("kib_a") }, kembaliKeKib(tahun))));
   }
   papan.pilihSemua = (l) => {
     const semuaTerpilih = l.daftar.every((k) => papan.pilih.has(k.id));
@@ -628,41 +701,34 @@ function HalamanPapan(param) {
     gambarSemua(); gambarBilah();
   };
   function pilihKartu(id, rentang) {
-    const l = lajur[S.kartu.get(id).tahap];
-    if (rentang && papan.terakhirDipilih) {
-      const i = l.daftar.findIndex((k) => k.id === papan.terakhirDipilih), j = l.daftar.findIndex((k) => k.id === id);
-      if (i >= 0) { for (const k of l.daftar.slice(Math.min(i, j), Math.max(i, j) + 1)) papan.pilih.add(k.id); papan.terakhirDipilih = id; gambarSemua(); gambarBilah(); return; }
-    }
-    papan.pilih.has(id) ? papan.pilih.delete(id) : papan.pilih.add(id);
-    papan.terakhirDipilih = id;
+    pilihRentang(papan, lajurKartu(id).daftar, id, rentang);
     gambarSemua(); gambarBilah();
   }
 
   // ---- geser dan jatuhkan
-  const area = h(`div.lajur-lajur${bolehUbah() ? ".boleh-geser" : ""}`, {}, TAHAP.map((t) => lajur[t].el));
+  const area = h(`div.lajur-lajur${bolehUbah() ? ".boleh-geser" : ""}`, {}, KOLOM.map((t) => lajur[t].el));
   let g = null, abaikanKlik = false;
 
   function angkat() {
     clearTimeout(g.tunggu);
-    const k = S.kartu.get(g.id);
-    if (!k) return batalGeser();
-    g.aktif = true; g.dari = k.tahap;
+    if (!lajurKartu(g.id)) return batalGeser();
+    g.aktif = true; g.dari = S.kartu.get(g.id).tahap;
     g.ids = papan.pilih.has(g.id) ? [...papan.pilih] : [g.id];
     const kotak = g.el.getBoundingClientRect();
     g.ox = g.x0 - kotak.left; g.oy = g.y0 - kotak.top;
     g.hantu = g.el.cloneNode(true);
-    g.hantu.className = "kartu hantu"; g.hantu.style.width = `${kotak.width}px`; g.hantu.removeAttribute("data-id"); g.hantu.setAttribute("aria-hidden", "true");
+    g.hantu.className = `kartu hantu${tinggiKartu(lajur[g.dari].el.clientWidth) < 100 ? " lebar" : ""}`; g.hantu.style.width = `${kotak.width}px`; g.hantu.removeAttribute("data-id"); g.hantu.setAttribute("aria-hidden", "true");
     if (g.ids.length > 1) g.hantu.append(h("span.jumlah", {}, format0.format(g.ids.length)));
     document.body.append(g.hantu);
     document.body.classList.add("sedang-geser");
-    for (const id of g.ids) lajur[S.kartu.get(id).tahap].simpul.get(id)?.classList.add("diangkat");
+    for (const id of g.ids) lajurKartu(id)?.maya.simpul.get(id)?.classList.add("diangkat");
     if (g.jenis === "touch") navigator.vibrate?.(12);
     gerakkan(); dorong();
   }
   function gerakkan() {
     g.hantu.style.transform = `translate(${g.x - g.ox}px, ${g.y - g.oy}px) rotate(1.5deg)`;
     let tujuan = null;
-    for (const t of TAHAP) {
+    for (const t of KOLOM) {
       const r = lajur[t].el.getBoundingClientRect();
       if (g.x >= r.left - 5 && g.x <= r.right + 5 && g.y >= r.top - 40 && g.y <= r.bottom + 40) tujuan = t;
     }
@@ -714,8 +780,8 @@ function HalamanPapan(param) {
     abaikanKlik = true; setTimeout(() => { abaikanKlik = false; }, 60);
     batalGeser();
     if (!tujuan || ids.every((x) => S.kartu.get(x)?.tahap === tujuan)) return;
-    pindahkan(ids, tujuan).then(() => { if (papan.modePilih && ids.length > 1) aturModePilih(false); });
-    lajur[tujuan].tunjukkan(id);
+    pindahkan(ids, tujuan).then((jadi) => { if (jadi && papan.modePilih && ids.length > 1) aturModePilih(false); });
+    lajur[tujuan].maya.tunjukkan(id);
   };
   const saatBatal = (e) => { if (g && e.pointerId === g.pid) batalGeser(); };
   const saatTombol = (e) => {
@@ -734,20 +800,152 @@ function HalamanPapan(param) {
     if (bolehUbah() && (papan.modePilih || e.ctrlKey || e.metaKey)) { if (!papan.modePilih) aturModePilih(true); pilihKartu(id, e.shiftKey); } else bukaLaci(id);
   });
 
-  ganti(isiHalaman, h("div.halaman-papan", {}, h("h1.hanya-pembaca", {}, "Daftar Berkas"), saringan, area, bilah));
+  ganti(isiHalaman, h("div.halaman-papan", {}, h("h1.hanya-pembaca", {}, `Berkas ${tahun}`), saringan.el, area, bilah));
 
   function perbarui(p) {
-    Object.assign(f, { q: p.q || "", kec: p.kec || "", kel: p.kel || "", jenis: p.jenis || "", ket: p.ket || "", urut: URUTAN[p.urut] ? p.urut : "terakhir" });
-    cari.value = f.q;
+    bacaSaring(f, p, URUTAN, "terakhir"); saringan.tulis();
     hitung();
-    if (p.kolom && lajur[p.kolom]) { area.scrollLeft = lajur[p.kolom].el.offsetLeft - 20; simpanAlamat(); }
-    if (p.id && lajur[S.kartu.get(p.id)?.tahap]) lajur[S.kartu.get(p.id).tahap].tunjukkan(p.id);
+    if (lajur[p.kolom]) { area.scrollLeft = lajur[p.kolom].el.offsetLeft - 20; simpanAlamat(); }
+    if (p.id) lajurKartu(p.id)?.maya.tunjukkan(p.id);
   }
   perbarui(param);
   return {
     perbarui, data: (ids) => { if (!g?.aktif) hitung(ids); else { const tunggu = setInterval(() => { if (!g?.aktif) { clearInterval(tunggu); hitung(ids); } }, 200); } }, laci: gambarSemua,
     tutup: () => { batalGeser(); removeEventListener("pointermove", saatGerak); removeEventListener("pointerup", saatLepas); removeEventListener("pointercancel", saatBatal); removeEventListener("keydown", saatTombol, true); },
   };
+}
+const kembaliKeKib = (tahun) => (tahun > TAHUN_AWAL ? `Keluarkan dari berkas ${tahun}` : "Kembalikan ke KIB A");
+
+// klik biasa menambah atau membuang satu, klik dengan Shift mengambil semua di antaranya
+function pilihRentang(p, daftar, id, rentang) {
+  const i = rentang ? daftar.findIndex((k) => k.id === p.terakhirDipilih) : -1, j = daftar.findIndex((k) => k.id === id);
+  if (i >= 0 && j >= 0) for (const k of daftar.slice(Math.min(i, j), Math.max(i, j) + 1)) p.pilih.add(k.id);
+  else p.pilih.has(id) ? p.pilih.delete(id) : p.pilih.add(id);
+  p.terakhirDipilih = id;
+}
+
+// ================================================================ KIB A: seluruh bidang, tempat memilih rencana
+
+const URUTAN_KIB = {
+  kib: ["KIB ID", (a, b) => a.urut - b.urut || susunan.compare(a.id, b.id)],
+  guna: ["Peruntukan", (a, b) => susunan.compare(a.guna, b.guna)],
+  kel: ["Kelurahan", (a, b) => (a.kel === BELUM_DIISI) - (b.kel === BELUM_DIISI) || susunan.compare(a.kel, b.kel)],
+  kec: ["Kecamatan", (a, b) => (a.kec === BELUM_DIISI) - (b.kec === BELUM_DIISI) || susunan.compare(a.kec, b.kec) || susunan.compare(a.kel, b.kel)],
+  luas: ["Luas", (a, b) => (b.luas ?? -1) - (a.luas ?? -1)],
+  berkas: ["Nomor berkas", (a, b) => a.urutBerkas - b.urutBerkas],
+  ket: ["Keterangan", (a, b) => susunan.compare(posisiSingkat(a), posisiSingkat(b))],
+};
+const layarSempit = matchMedia("(max-width: 900px)"); // barisnya disusun bertumpuk, sama dengan di gaya.css
+
+function HalamanKib(param) {
+  document.title = "KIB A | SI-KIB";
+  const f = { ...SARING_KOSONG, urut: "kib" };
+  const p = { pilih: new Set(), terakhirDipilih: null };
+  let status = "belum", terbalik = false, cariTerakhir = "";
+  // yang bisa dicentang: yang belum diproses (untuk dimasukkan) dan yang masih rencana (untuk dikeluarkan)
+  const bisaDipilih = (k) => bolehUbah() && (k.tahap === "kib_a" || k.tahap === "rencana");
+  const daftarStatus = () => [["belum", "Belum diproses"], ...daftarTahun().map((th) => [String(th), th > TAHUN_AWAL ? namaTahap("rencana", th) : `Berproses ${th}`]), ["sertipikat", "Bersertipikat"], ["semua", "Semua"]];
+
+  const saringan = buatSaringan({ f, urutan: URUTAN_KIB, saatUbah: () => { terbalik = terbalik && f.urut === urutTerakhir; simpanAlamat(); hitung(); }, opsiKet: (semua) => opsi(hitungUnik(semua, (k) => k.ket)) });
+  let urutTerakhir = f.urut;
+  const tab = h("div.pilihan.tab-status", { role: "group", "aria-label": "Status bidang" });
+  const catatan = h("p.catatan-cari", { role: "status", hidden: true });
+  const kosong = h("p.kosong", { hidden: true });
+
+  const buatBaris = (k) => h("div.baris-kib", { role: "row", data: { id: k.id } });
+  function isiBaris(el, k, i) {
+    el.setAttribute("aria-rowindex", String(i + 2));
+    el.classList.toggle("dipilih", p.pilih.has(k.id));
+    el.classList.toggle("dibuka", laciTerbuka === k.id);
+    const kunci = [k.kib, k.guna, k.kel, k.kec, k.luas, k.berkas, k.tahap, posisiSingkat(k), p.pilih.has(k.id), bisaDipilih(k)].join("|");
+    if (el.kunci === kunci) return; // isinya sama: jangan digambar ulang, supaya fokus papan ketik tidak hilang
+    el.kunci = kunci;
+    const cek = bisaDipilih(k) && h("input", { type: "checkbox", checked: p.pilih.has(k.id), "aria-label": `Pilih ${namaKib(k)}, ${k.guna}` });
+    const tanda = h("i", { "aria-hidden": "true" });
+    ganti(el, h("label.cek", { role: "cell" }, cek), h("span.kib.angka", { role: "cell" }, namaKib(k)), h("span.guna", { role: "cell" }, h("button", { type: "button" }, k.guna)),
+      h("span.kel", { role: "cell" }, k.kel), h("span.kec", { role: "cell" }, k.kec), h("span.luas.angka", { role: "cell" }, k.luas === null ? "" : m2(k.luas)),
+      h("span.berkas.angka", { role: "cell" }, k.berkas || ""), h("span.ket", { role: "cell", data: { tahap: k.tahap }, title: posisiSingkat(k) }, tanda, h("span", {}, posisiSingkat(k))));
+  }
+  const maya = new DaftarMaya({ buat: buatBaris, isi: isiBaris, tinggi: () => (layarSempit.matches ? 98 : 42), sela: 8 });
+  const cekSemua = h("input", { type: "checkbox", "aria-label": "Pilih semua yang tampil", onchange: () => { for (const k of maya.daftar) if (bisaDipilih(k)) cekSemua.checked ? p.pilih.add(k.id) : p.pilih.delete(k.id); gambarPilihan(); } });
+  const kepala = h("div.baris-kib.kepala-kib", { role: "row", "aria-rowindex": "1" }, h("label.cek", { role: "columnheader" }, bolehUbah() && [cekSemua, h("span", {}, "Pilih semua yang tampil")]),
+    Object.entries(URUTAN_KIB).map(([v, [n]]) => h(`span.${v}`, { role: "columnheader", data: { urut: v } }, h("button", { type: "button", onclick: () => { terbalik = f.urut === v && !terbalik; f.urut = v; urutTerakhir = v; simpanAlamat(); hitung(); } }, n))));
+  const tabel = h(`div.gulir-kib${bolehUbah() ? "" : ".tanpa-cek"}`, { role: "table", "aria-label": "Daftar KIB A", tabindex: "-1" }, kepala, kosong, maya.isi);
+  maya.pasang(tabel);
+  const bilah = h("div.bilah-pilih", { hidden: true, role: "region", "aria-label": "Bidang terpilih" });
+
+  const simpanAlamat = () => history.replaceState(history.state, "", tulisAlamat("kib-a", { status: status === "belum" ? "" : status, ...f, urut: f.urut === "kib" && !terbalik ? "" : (terbalik ? "-" : "") + f.urut, id: laciTerbuka }));
+
+  function hitung() {
+    const semua = [...S.kartu.values()], { cocok, ids } = bacaCari(f.q);
+    const dalam = (k) => status === "semua" || k.status === status;
+    const jumlah = {}, daftar = [];
+    for (const k of semua) {
+      if (!lolosSaring(k, f) || !cocok(k)) continue;
+      jumlah[k.status] = (jumlah[k.status] || 0) + 1; jumlah.semua = (jumlah.semua || 0) + 1;
+      if (dalam(k)) daftar.push(k);
+    }
+    saringan.isi(semua.filter(dalam));
+    const pilihStatus = (v) => { status = v; simpanAlamat(); hitung(); tabel.scrollTop = 0; };
+    ganti(tab, daftarStatus().map(([v, n]) => h("button", { type: "button", "aria-pressed": String(status === v), onclick: () => pilihStatus(v) }, n, " ", h("span.angka", {}, format0.format(jumlah[v] || 0)))));
+    const urutkan = URUTAN_KIB[f.urut][1];
+    maya.atur(daftar.sort((a, b) => (terbalik ? -1 : 1) * urutkan(a, b) || a.urut - b.urut));
+    tabel.setAttribute("aria-rowcount", String(daftar.length + 1));
+    for (const el of kepala.querySelectorAll("[data-urut]")) el.setAttribute("aria-sort", el.dataset.urut !== f.urut ? "none" : (f.urut === "luas") !== terbalik ? "descending" : "ascending");
+    kosong.hidden = daftar.length > 0;
+    if (!daftar.length) {
+      const lain = daftarStatus().filter(([v]) => v !== "semua" && v !== status && jumlah[v]);
+      ganti(kosong, lain.length ? ["Tidak ada yang cocok di sini. Ada di ", lain.map(([v, n], i) => [i > 0 && ", ", h("button.tautan", { type: "button", onclick: () => pilihStatus(v) }, `${n} (${format0.format(jumlah[v])})`)]), "."] : semua.some(dalam) ? "Tidak ada yang cocok dengan pencarian ini." : "Belum ada bidang.");
+    }
+    if (f.q !== cariTerakhir) { cariTerakhir = f.q; tabel.scrollTop = 0; }
+    const ada = ids && new Set(semua.flatMap(nomorBidang)), hilang = ids ? ids.filter((x) => !ada.has(x)) : [];
+    catatan.hidden = !ids;
+    if (ids) catatan.textContent = `${format0.format(ids.length)} nomor dicari, ${format0.format(ids.length - hilang.length)} ditemukan.${hilang.length ? ` Tidak ada di KIB A: ${hilang.slice(0, 20).join(", ")}${hilang.length > 20 ? ` dan ${hilang.length - 20} lainnya` : ""}.` : ""}`;
+    for (const id of p.pilih) { const k = S.kartu.get(id); if (!k || !bisaDipilih(k)) p.pilih.delete(id); }
+    gambarPilihan(false);
+  }
+
+  function gambarPilihan(baris = true) {
+    if (baris) maya.gambar(true);
+    const bisa = maya.daftar.filter(bisaDipilih), terpilih = bisa.filter((k) => p.pilih.has(k.id)).length;
+    cekSemua.disabled = !bisa.length; cekSemua.checked = bisa.length > 0 && terpilih === bisa.length; cekSemua.indeterminate = terpilih > 0 && terpilih < bisa.length;
+    const dipilih = [...p.pilih].map((id) => S.kartu.get(id));
+    bilah.hidden = !dipilih.length;
+    document.body.classList.toggle("ada-bilah", dipilih.length > 0);
+    if (!dipilih.length) return;
+    const masuk = dipilih.filter((k) => k.tahap === "kib_a"), keluar = dipilih.filter((k) => k.tahap === "rencana");
+    const jalankan = async (daftar, ke) => { if (await pindahkan(daftar.map((k) => k.id), ke)) { for (const k of daftar) p.pilih.delete(k.id); gambarPilihan(); } };
+    const angkaDua = masuk.length && keluar.length;
+    ganti(bilah, h("span", {}, h("strong", {}, `${format0.format(dipilih.length)} bidang dipilih`), `, ${m2Bulat(dipilih.reduce((n, k) => n + (k.luas || 0), 0))}`),
+      h("div.ke", {}, masuk.length > 0 && h("button.plang.plang-kecil", { type: "button", data: { tahap: "rencana" }, onclick: () => jalankan(masuk, "rencana") }, `Masukkan ke ${namaTahap("rencana")}${angkaDua ? ` (${format0.format(masuk.length)})` : ""}`),
+        keluar.length > 0 && h("button.tombol", { type: "button", onclick: () => jalankan(keluar, "kib_a") }, `Keluarkan dari ${namaTahap("rencana")}${angkaDua ? ` (${format0.format(keluar.length)})` : ""}`),
+        h("button.tombol.polos", { type: "button", onclick: () => { p.pilih.clear(); gambarPilihan(); } }, "Batal pilih")));
+  }
+
+  maya.isi.addEventListener("click", (e) => {
+    const id = e.target.closest(".baris-kib")?.dataset.id;
+    if (!id) return;
+    if (e.target.closest(".cek")) {
+      if (e.target.tagName !== "INPUT") return; // klik pada label diteruskan ke kotaknya
+      pilihRentang(p, maya.daftar.filter(bisaDipilih), id, e.shiftKey); gambarPilihan();
+      maya.simpul.get(id)?.querySelector("input")?.focus({ preventScroll: true });
+    } else bukaLaci(id);
+  });
+  const saatTombol = (e) => { if (e.key === "Escape" && !laciTerbuka && p.pilih.size && !document.querySelector("dialog[open]")) { p.pilih.clear(); gambarPilihan(); } };
+  const saatLayar = () => hitung();
+  addEventListener("keydown", saatTombol); layarSempit.addEventListener("change", saatLayar);
+
+  ganti(isiHalaman, h("div.halaman-papan.halaman-kib", {}, h("h1.hanya-pembaca", {}, "KIB A"), h("div.baris-tab", {}, tab), saringan.el, catatan, tabel, bilah));
+
+  function perbarui(q) {
+    status = daftarStatus().some(([v]) => v === q.status) ? q.status : "belum";
+    terbalik = q.urut?.startsWith("-") || false;
+    bacaSaring(f, { ...q, urut: q.urut?.replace("-", "") }, URUTAN_KIB, "kib"); urutTerakhir = f.urut; saringan.tulis();
+    hitung();
+    if (q.id) maya.tunjukkan(q.id);
+  }
+  perbarui(param);
+  return { perbarui, data: hitung, laci: () => maya.gambar(true), tutup: () => { removeEventListener("keydown", saatTombol); layarSempit.removeEventListener("change", saatLayar); } };
 }
 
 // ================================================================ rincian satu bidang (laci kanan)
@@ -797,9 +995,20 @@ let kotakPosisi = null;
 function gambarPosisi() {
   const k = S.kartu.get(laciTerbuka);
   if (!k || !kotakPosisi) return;
-  ganti(kotakPosisi,
-    h("div.pilih-posisi", { role: "group", "aria-label": "Posisi berkas" }, TAHAP.map((t) => h(`button${t === k.tahap ? ".plang" : ""}`, { type: "button", data: { tahap: t }, disabled: !bolehUbah(), "aria-pressed": String(t === k.tahap), onclick: () => pindahkan([k.id], t) }, namaTahap(t)))),
-    (k.digeser || k.rincian !== namaTahap(k.tahap)) && h("p.beda-sumber", {}, k.digeser ? `Di spreadsheet masih ${namaTahap(k.sumber)}${k.rincian === namaTahap(k.sumber) ? "" : `: ${k.rincian}`}.` : `Keterangan: ${k.rincian}.`));
+  const th = k.tahun, boleh = bolehUbah();
+  if (!th) { // hanya ada di KIB A
+    const bersertipikat = k.tahap === "sertipikat";
+    ganti(kotakPosisi, h("h3", {}, bersertipikat ? "Bersertipikat" : "Belum diproses"), h("p.beda-sumber", {}, k.digeser ? `Dikembalikan dari papan. Di spreadsheet masih ${namaTahap(k.sumber)}.` : `Keterangan: ${k.ket}.`),
+      boleh && !bersertipikat && h("button.plang.plang-kecil.aksi-posisi", { type: "button", data: { tahap: "rencana" }, onclick: () => pindahkan([k.id], "rencana") }, `Masukkan ke ${namaTahap("rencana")}`));
+    return;
+  }
+  const sumber = k.rencana && k.sumber === "kib_a" ? null : k.sumber; // di spreadsheet belum terdaftar
+  const ket = k.digeser ? (sumber ? `Di spreadsheet masih ${namaTahap(sumber)}${k.rincian === namaTahap(sumber) ? "" : `: ${k.rincian}`}.` : "Di spreadsheet belum terdaftar.")
+    : !sumber ? `Keterangan di KIB A: ${k.rincian}.` : k.rincian !== namaTahap(k.tahap) ? `Keterangan: ${k.rincian}.` : "";
+  ganti(kotakPosisi, h("h3", {}, `Berkas ${th}`),
+    h("div.pilih-posisi", { role: "group", "aria-label": "Posisi berkas", data: { n: kolomPapan(th).length } }, kolomPapan(th).map((t) => h(`button${t === k.tahap ? ".plang" : ""}`, { type: "button", data: { tahap: t }, disabled: !boleh, "aria-pressed": String(t === k.tahap), onclick: () => pindahkan([k.id], t) }, namaTahap(t, th)))),
+    ket && h("p.beda-sumber", {}, ket),
+    boleh && h("button.tautan.kembali-kib", { type: "button", onclick: () => pindahkan([k.id], "kib_a") }, kembaliKeKib(th)));
 }
 
 function daftarFakta(baris) {
@@ -816,14 +1025,14 @@ function isiLaci(d) {
   const r = d?.bidang.rinci || {};
   kotakPosisi = h("div");
   const kepala = h("div.laci-kepala", {},
-    h("div", {}, h("p.redup.angka", {}, k.kib ? `KIB ${k.kib}` : namaKib(k)), h("h2", {}, k.guna),
+    h("div", {}, h("p.redup.angka", {}, [k.kib ? `KIB ${k.kib}` : namaKib(k), k.berkas && `berkas ${k.berkas}`].filter(Boolean).join(", ")), h("h2", {}, k.guna),
       h("p", {}, k.kel === BELUM_DIISI && k.kec === BELUM_DIISI ? "Lokasi belum diisi" : [k.kel, k.kec].filter((x) => x !== BELUM_DIISI).join(", "))),
     h("button.tombol.polos.kecil", { type: "button", onclick: tutupLaci }, "Tutup"));
 
   const luasLain = [r.luas_kib !== undefined && r.luas_kib !== k.luas && `KIB ${m2(r.luas_kib)}`, r.luas_ukur !== undefined && r.luas_ukur !== k.luas && `hasil ukur ${m2(r.luas_ukur)}`].filter(Boolean).join(", ");
   const bagian = [
     r.cek?.length && h("div.perlu-cek", {}, h("strong", {}, "Perlu dicek di spreadsheet"), r.cek.map((c) => h("p", {}, c))),
-    h("section", {}, h("h3", {}, "Posisi"), kotakPosisi),
+    h("section", {}, kotakPosisi),
     h("section", {}, daftarFakta([
       ["Luas", luasLain ? `${m2(k.luas)} (${luasLain})` : m2(k.luas)],
       ["Nomor berkas", k.berkas], ["No. sertipikat", d?.bidang.no_sertipikat], ["Proses", r.keterangan_proses], ["Catatan BPN", r.catatan_bpn],
@@ -862,15 +1071,23 @@ function isiLaci(d) {
   laci.querySelector(".laci-isi").scrollTop = gulir;
   gambarPosisi();
 }
+// "memasukkan X ke Rencana 2027", "memindahkan X dari Loket ke PHP", dan seterusnya
+function kalimatPindah(x, apa) {
+  const dari = x.dari && namaTahap(x.dari, x.tahun), ke = x.ke && namaTahap(x.ke, x.tahun);
+  if (x.ke === "rencana" && x.dari !== "rencana") return ["memasukkan ", apa, ` ke ${ke}`];
+  if (x.dari === "rencana" && x.ke === "kib_a") return ["mengeluarkan ", apa, ` dari ${dari}`];
+  if (x.ke === "kib_a") return ["mengembalikan ", apa, " ke KIB A"];
+  return ["memindahkan ", apa, dari ? ` dari ${dari}` : "", ke ? ` ke ${ke}` : ""];
+}
 const kalimatRiwayat = (x) =>
-  x.jenis === "geser" ? `${x.nama} memindahkan dari ${namaTahap(x.dari)} ke ${namaTahap(x.ke)}`
-    : x.jenis === "sinkron" ? `Posisi di spreadsheet berubah, pindah dari ${namaTahap(x.dari)} ke ${namaTahap(x.ke)}`
+  x.jenis === "geser" ? [x.nama, " ", kalimatPindah(x, "bidang ini")]
+    : x.jenis === "sinkron" ? `Posisi di spreadsheet berubah, pindah dari ${namaTahap(x.dari, x.tahun)} ke ${namaTahap(x.ke, x.tahun)}`
       : x.isi ? `${x.nama} menulis catatan: ${x.isi}` : `${x.nama} menghapus catatan`;
 
 // ================================================================ rekap
 
-const KELOMPOK = [["sertipikat", "Bersertipikat", (t) => t === "sertipikat"], ["proses", "Proses di BPN", (t) => t === "loket" || t === "pengukuran" || t === "php"], ["rencana", "", (t) => t === "rencana"], ["kib_a", "Belum bersertipikat", (t) => t === "kib_a"]];
-const namaKelompok = (k, n) => n || namaTahap(k);
+// Pembagian seluruh KIB A: tiap bidang masuk tepat satu kelompok
+const kelompokKib = () => [["sertipikat", "sertipikat", "Bersertipikat"], ...daftarTahun().map((th) => (th > TAHUN_AWAL ? [String(th), "rencana", namaTahap("rencana", th)] : [String(th), "proses", `Berproses ${th}`])), ["belum", "kib_a", "Belum diproses"]];
 
 let arah = null;
 function pasangArah(el, teks) { // keterangan saat batang disentuh kursor
@@ -894,78 +1111,80 @@ function HalamanRekap() {
   document.title = "Rekap | SI-KIB";
   const halaman = h("div.halaman");
   ganti(isiHalaman, halaman);
-  let per = "kec", terbuka = new Set(), aktivitas = null;
+  let per = "kec", lingkup = "kib", terbuka = new Set(), aktivitas = null;
 
   const muatAktivitas = tunda(async () => { try { aktivitas = await rpc("aktivitas", { p_batas: 10 }); gambar(); } catch { /* bagian ini boleh terlambat */ } }, 60);
+  const pilihan = (label, butir, kini, atur) => h("div.pilihan", { role: "group", "aria-label": label }, butir.map(([v, n]) => h("button", { type: "button", "aria-pressed": String(kini === v), onclick: () => { atur(v); gambar(); } }, n)));
 
   function gambar() {
-    const semua = [...S.kartu.values()];
-    const total = Object.fromEntries(TAHAP.map((t) => [t, { n: 0, luas: 0 }]));
-    let luasSemua = 0;
-    for (const k of semua) { total[k.tahap].n++; total[k.tahap].luas += k.luas || 0; luasSemua += k.luas || 0; }
-    const keBerkas = (p) => tulisAlamat("berkas", p);
+    const semua = [...S.kartu.values()], tahunan = daftarTahun(), KELOMPOK = kelompokKib();
+    const luas = (d) => d.reduce((n, k) => n + (k.luas || 0), 0), pada = (d, t) => d.filter((k) => k.tahap === t);
 
-    const deret = h("div.deret-plang", {}, TAHAP.map((t) => h("a.plang", { href: keBerkas({ kolom: t }), data: { tahap: t } }, h("b", {}, namaTahap(t)), h("strong", {}, format0.format(total[t].n)), h("span", {}, m2Bulat(total[t].luas)))));
+    // ---- satu baris per tahun: capaian di kiri, posisi berkas di kanan
+    const barisTahun = (th) => {
+      const d = semua.filter((k) => k.tahun === th), target = Number(S.target[th]) || 0;
+      const terbit = pada(d, "sertipikat").length, diBpn = d.filter((k) => DI_BPN.includes(k.tahap)).length, rencana = pada(d, "rencana").length;
+      const bagian = kolomPapan(th).reverse().map((t) => [t, t === "sertipikat" ? "Terbit" : namaTahap(t, th), pada(d, t).length]);
+      const mulai = terbit > 0 || th === TAHUN_AWAL, utama = mulai ? terbit : d.length;
+      return h("section.tahunan", {},
+        h("div.capaian", {},
+          h("div.kepala-bagian", {}, h("h2", {}, `Berkas ${th}`), admin() && h("button.tautan", { type: "button", onclick: () => ubahTarget(th) }, target ? "Ubah target" : `Isi target ${th}`)),
+          h("p.besar", {}, h("strong", {}, format0.format(utama)), target ? ` dari target ${format0.format(target)} ${mulai ? "sudah terbit" : "masuk rencana"}` : mulai ? " sertipikat sudah terbit" : " bidang masuk rencana"),
+          d.length > 0 && batang(bagian, Math.max(target, d.length), `Berkas ${th}`),
+          d.length ? (target > 0 || diBpn > 0) && h("p.redup", {}, [target > 0 && `${persen(utama, target)} dari target`, diBpn > 0 && `${format0.format(diBpn)} berkas masih di BPN`, rencana > 0 && mulai && `${format0.format(rencana)} masih rencana`].filter(Boolean).join(", "))
+            : h("p", {}, "Masih kosong. ", bolehUbah() && [h("a", { href: "#/kib-a" }, "Pilih bidangnya dari KIB A"), "."])),
+        h("div.deret-plang", {}, kolomPapan(th).map((t) => { const x = pada(d, t); return h(`a.plang${x.length ? "" : ".kosong"}`, { href: tulisAlamat(`berkas-${th}`, { kolom: t }), data: { tahap: t } }, h("b", {}, namaTahap(t, th)), h("strong", {}, format0.format(x.length)), h("span", {}, m2Bulat(luas(x)))); })));
+    };
 
-    // ---- target 2026 dan rencana tahun berikutnya
-    const b26 = semua.filter((k) => k.kk && !k.rencana);
-    const terbit = b26.filter((k) => k.tahap === "sertipikat").length;
-    const diBpn = b26.filter((k) => ["loket", "pengukuran", "php"].includes(k.tahap));
-    const target26 = Number(S.target["2026"]) || 0;
-    const ukuran = Math.max(target26, terbit + diBpn.length, 1);
-    const hitungT = (d, t) => d.filter((k) => k.tahap === t).length;
-    const blok26 = h("section.capaian", {},
-      h("div.kepala-bagian", {}, h("h2", {}, "Berkas 2026"), admin() && h("button.tautan", { type: "button", onclick: () => ubahTarget(2026) }, "Ubah target")),
-      h("p.besar", {}, h("strong", {}, format0.format(terbit)), target26 ? ` dari target ${format0.format(target26)} sudah terbit (${persen(terbit, target26)})` : " sertipikat sudah terbit"),
-      batang([["sertipikat", "Terbit", terbit], ["proses", "Masih di BPN", diBpn.length]], ukuran, "Berkas 2026"),
-      legenda([["sertipikat", `Terbit ${format0.format(terbit)}`], ["proses", `Masih di BPN ${format0.format(diBpn.length)}: loket ${hitungT(diBpn, "loket")}, pengukuran ${hitungT(diBpn, "pengukuran")}, PHP ${hitungT(diBpn, "php")}`]]));
+    // ---- seluruh KIB A
+    const jumlahStatus = (d) => Object.fromEntries(KELOMPOK.map(([st]) => [st, d.filter((k) => k.status === st).length]));
+    const nSemua = jumlahStatus(semua);
+    const blokKib = h("section.capaian", {}, h("div.kepala-bagian", {}, h("h2", {}, "KIB A"), h("a", { href: "#/kib-a" }, "Buka daftar KIB A")),
+      h("p.besar", {}, h("strong", {}, format0.format(nSemua.sertipikat)), ` dari ${format0.format(semua.length)} bidang sudah bersertipikat (${persen(nSemua.sertipikat, semua.length)})`),
+      batang(KELOMPOK.map(([st, w, n]) => [w, n, nSemua[st]]), semua.length, "KIB A"),
+      legenda(KELOMPOK.map(([st, w, n]) => [w, h("a", { href: tulisAlamat("kib-a", { status: st === "belum" ? "" : st }) }, `${n} ${format0.format(nSemua[st])}`)])));
 
-    const th = S.tahunRencana, rcn = semua.filter((k) => k.rencana === th), targetR = Number(S.target[th]) || 0;
-    const bagR = [["sertipikat", "Terbit", hitungT(rcn, "sertipikat")], ["proses", "Di BPN", rcn.filter((k) => ["loket", "pengukuran", "php"].includes(k.tahap)).length], ["rencana", "Masih rencana", hitungT(rcn, "rencana")]];
-    const blokR = h("section.capaian", {},
-      h("div.kepala-bagian", {}, h("h2", {}, `Pengajuan ${th}`), admin() && h("button.tautan", { type: "button", onclick: () => ubahTarget(th) }, targetR ? "Ubah target" : `Isi target ${th}`)),
-      h("p.besar", {}, h("strong", {}, format0.format(rcn.length)), targetR ? ` dari target ${format0.format(targetR)} bidang masuk rencana (${persen(rcn.length, targetR)})` : " bidang masuk rencana pengajuan"),
-      rcn.length > 0 && batang(bagR, Math.max(targetR, rcn.length), `Pengajuan ${th}`),
-      rcn.length ? legenda(bagR.filter((x) => x[2]).map(([w, n, j]) => [w, `${n} ${format0.format(j)}`]))
-        : h("p", {}, "Rencana diisi dari ", h("a", { href: keBerkas({ kolom: "kib_a" }) }, "Daftar Berkas"), ", dengan menggeser kartu dari kolom KIB A."));
-
-    // ---- tabel per wilayah atau per jenis
+    // ---- tabel per wilayah atau per jenis, untuk seluruh KIB A atau berkas satu tahun
+    const th = lingkup === "kib" ? 0 : Number(lingkup), isi = th ? semua.filter((k) => k.tahun === th) : semua;
+    const kolom = th ? kolomPapan(th).map((t) => ({ nama: namaTahap(t, th), ambil: (k) => k.tahap === t, ke: (p) => tulisAlamat(`berkas-${th}`, { ...p, kolom: t }), warna: t }))
+      : [...KELOMPOK].reverse().map(([st, w, n]) => ({ nama: n, ambil: (k) => k.status === st, ke: (p) => tulisAlamat("kib-a", { ...p, status: st === "belum" ? "" : st }), warna: w }));
+    const urutanBatang = [...kolom].reverse();
     const kelompok = (daftar, ambil) => [...kelompokkan(daftar, ambil)].sort((a, b) => (a[0] === BELUM_DIISI) - (b[0] === BELUM_DIISI) || (per === "kec" ? (a[0] === "Kabupaten Bogor") - (b[0] === "Kabupaten Bogor") || susunan.compare(a[0], b[0]) : b[1].length - a[1].length));
-    const baris = (nama, daftar, param, opsi = {}) => {
-      const n = Object.fromEntries(TAHAP.map((t) => [t, 0])); for (const k of daftar) n[k.tahap]++;
-      const kepala = opsi.anakAda ? h("button.buka-anak", { type: "button", "aria-expanded": String(terbuka.has(nama)), onclick: () => { terbuka.has(nama) ? terbuka.delete(nama) : terbuka.add(nama); gambar(); } }, nama) : nama;
-      return h(`tr${opsi.kelas ? "." + opsi.kelas : ""}`, {}, h("th", { scope: "row" }, kepala), h("td", {}, format0.format(daftar.length)),
-        TAHAP.map((t) => h(`td${n[t] ? "" : ".nol"}`, {}, n[t] ? (param ? h("a", { href: keBerkas({ ...param, kolom: t }) }, format0.format(n[t])) : format0.format(n[t])) : "0")),
-        h("td", {}, persen(n.sertipikat, daftar.length)),
-        h("td.lebar", {}, batang(KELOMPOK.map(([w, nm, f]) => [w, namaKelompok(w, nm), TAHAP.filter(f).reduce((s, t) => s + n[t], 0)]), daftar.length, nama)));
+    const baris = (nama, daftar, param, { anakAda, kelas } = {}) => {
+      const n = kolom.map((k) => daftar.filter(k.ambil).length), jadi = daftar.filter((k) => k.tahap === "sertipikat").length;
+      const kepala = anakAda ? h("button.buka-anak", { type: "button", "aria-expanded": String(terbuka.has(nama)), onclick: () => { terbuka.has(nama) ? terbuka.delete(nama) : terbuka.add(nama); gambar(); } }, nama) : nama;
+      return h(`tr${kelas ? "." + kelas : ""}`, {}, h("th", { scope: "row" }, kepala), h("td", {}, format0.format(daftar.length)),
+        kolom.map((k, i) => h(`td${n[i] ? "" : ".nol"}`, {}, n[i] && param ? h("a", { href: k.ke(param) }, format0.format(n[i])) : format0.format(n[i]))),
+        h("td", {}, persen(jadi, daftar.length)), h("td.lebar", {}, daftar.length > 0 && batang(urutanBatang.map((k) => [k.warna, k.nama, n[kolom.indexOf(k)]]), daftar.length, nama)));
     };
     const isiTabel = [];
-    for (const [nama, daftar] of kelompok(semua, (k) => (per === "kec" ? k.kec : k.jenis))) {
+    for (const [nama, daftar] of kelompok(isi, (k) => (per === "kec" ? k.kec : k.jenis))) {
       const punyaAnak = per === "kec" && nama !== BELUM_DIISI && nama !== "Kabupaten Bogor";
       isiTabel.push(baris(nama, daftar, per === "kec" ? { kec: nama } : { jenis: nama }, { anakAda: punyaAnak }));
       if (punyaAnak && terbuka.has(nama)) for (const [kel, d] of kelompok(daftar, (k) => k.kel)) isiTabel.push(baris(kel, d, { kec: nama, kel }, { kelas: "anak" }));
     }
-    isiTabel.push(baris("Jumlah", semua, null, { kelas: "jumlah" }));
+    if (isi.length) isiTabel.push(baris("Jumlah", isi, null, { kelas: "jumlah" }));
     const tabel = h("section", {},
-      h("div.kepala-bagian", {}, h("h2", {}, per === "kec" ? "Per kecamatan" : "Per jenis peruntukan"),
-        h("div.pilihan", { role: "group", "aria-label": "Kelompokkan" }, [["kec", "Kecamatan"], ["jenis", "Jenis"]].map(([v, n]) => h("button", { type: "button", "aria-pressed": String(per === v), onclick: () => { per = v; gambar(); } }, n)))),
-      h("div.bungkus-tabel", { tabindex: "0", role: "region", "aria-label": "Tabel rekap" }, h("table", {},
-        h("thead", {}, h("tr", {}, h("th", { scope: "col" }, per === "kec" ? "Kecamatan" : "Jenis"), h("th", { scope: "col" }, "Bidang"), TAHAP.map((t) => h("th", { scope: "col" }, namaTahap(t))), h("th", { scope: "col", colspan: 2 }, "Bersertipikat"))),
-        h("tbody", {}, isiTabel))),
-      (() => { const l = legenda(KELOMPOK.map(([w, n]) => [w, namaKelompok(w, n)])); l.style.marginTop = "10px"; return l; })());
+      h("div.kepala-bagian", {}, h("h2", {}, `${lingkup === "kib" ? "KIB A" : `Berkas ${lingkup}`} ${per === "kec" ? "per kecamatan" : "per jenis peruntukan"}`),
+        h("div.pilihan-pilihan", {}, pilihan("Data", [["kib", "KIB A"], ...tahunan.map((x) => [String(x), `Berkas ${x}`])], lingkup, (v) => { lingkup = v; }), pilihan("Kelompokkan", [["kec", "Kecamatan"], ["jenis", "Jenis"]], per, (v) => { per = v; }))),
+      isi.length ? [h("div.bungkus-tabel", { tabindex: "0", role: "region", "aria-label": "Tabel rekap" }, h("table", {},
+        h("thead", {}, h("tr", {}, h("th", { scope: "col" }, per === "kec" ? "Kecamatan" : "Jenis"), h("th", { scope: "col" }, "Bidang"), kolom.map((k) => h("th", { scope: "col" }, k.nama)), h("th", { scope: "col" }, "Persen"), h("th", { scope: "col" }, h("span.hanya-pembaca", {}, "Pembagian")))),
+        h("tbody", {}, isiTabel))), legenda(urutanBatang.map((k) => [k.warna, k.nama]))]
+        : h("p.redup", {}, `Belum ada bidang di berkas ${lingkup}.`));
 
     // ---- rincian posisi
-    const posisi = (judul, tahap) => h("section", {}, h("div.kepala-bagian", {}, h("h2", {}, judul)), h("div.rincian-posisi", {}, tahap.filter((t) => total[t].n).map((t) =>
-      h("div", { data: { tahap: t } }, h("h3", {}, h("i", { "aria-hidden": "true" }), h("span", {}, namaTahap(t)), h("span.angka", {}, format0.format(total[t].n))),
-        h("ul", {}, [...kelompokkan(semua.filter((k) => k.tahap === t), (k) => k.ket)].sort((a, b) => b[1].length - a[1].length).map(([ket, d]) =>
-          h("li", {}, h("a", { href: keBerkas({ ket, kolom: t }) }, h("span", {}, ket), h("span.angka", {}, format0.format(d.length))))))))));
-
+    const rinci = (judul, d, tahap, ke) => h("div", { data: { tahap } }, h("h3", {}, h("i", { "aria-hidden": "true" }), h("span", {}, judul), h("span.angka", {}, format0.format(d.length))),
+      h("ul", {}, [...kelompokkan(d, (k) => k.ket)].sort((a, b) => b[1].length - a[1].length).map(([ket, x]) => h("li", {}, h("a", { href: ke(ket) }, h("span", {}, ket), h("span.angka", {}, format0.format(x.length)))))));
+    const rincianTahun = tahunan.map((x) => [x, semua.filter((k) => k.tahun === x)]).filter(([, d]) => d.length).map(([x, d]) => h("section", {}, h("div.kepala-bagian", {}, h("h2", {}, `Rincian berkas ${x}`)),
+      h("div.rincian-posisi", {}, kolomPapan(x).reverse().filter((t) => pada(d, t).length).map((t) => rinci(namaTahap(t, x), pada(d, t), t, (ket) => tulisAlamat(`berkas-${x}`, { ket, kolom: t }))))));
+    const belum = semua.filter((k) => k.status === "belum");
     const kegiatan = h("section", {}, h("div.kepala-bagian", {}, h("h2", {}, "Aktivitas terakhir")),
       !aktivitas ? h("p.redup", {}, "Memuat") : !aktivitas.length ? h("p.redup", {}, "Belum ada kartu yang digeser.")
         : h("ol.aktivitas", {}, aktivitas.map((x) => h("li", {}, h("span", {}, kalimatAktivitas(x)), h("time", { datetime: x.pada }, lalu(x.pada))))));
 
-    ganti(halaman, h("div.judul", {}, h("h1", {}, "Rekap sertipikasi tanah"), h("p", {}, `${format0.format(semua.length)} bidang, ${m2Bulat(luasSemua)}. KIB yang sudah dipecah dihitung per pecahannya.`)),
-      deret, h("div.dua", {}, blok26, blokR), tabel, h("div.tiga", {}, posisi("Rincian berkas", ["sertipikat", "php", "pengukuran", "loket", "rencana"]), posisi("Rincian KIB A", ["kib_a"]), kegiatan));
+    ganti(halaman, h("div.judul", {}, h("h1", {}, "Rekap sertipikasi tanah"), h("p", {}, `${format0.format(semua.length)} bidang, ${m2Bulat(luas(semua))}. KIB yang sudah dipecah dihitung per pecahannya.`)),
+      tahunan.map(barisTahun), blokKib, tabel,
+      h("div.tiga", {}, h("div.tumpuk", {}, rincianTahun), h("section", {}, h("div.kepala-bagian", {}, h("h2", {}, "Rincian yang belum diproses")), h("div.rincian-posisi", {}, rinci("Belum diproses", belum, "kib_a", (ket) => tulisAlamat("kib-a", { ket })))), kegiatan));
   }
 
   function ubahTarget(tahun) {
@@ -982,11 +1201,10 @@ function HalamanRekap() {
 
 function kalimatAktivitas(x) {
   const bidang = h("button.tautan", { type: "button", onclick: () => bukaLaci(x.id) }, x.peruntukan);
-  const banyak = x.jumlah > 1;
   if (x.jenis === "catatan") return [`${x.nama} menulis catatan di `, bidang];
-  const ke = x.ke ? ` ke ${namaTahap(x.ke)}` : "", dari = x.dari ? ` dari ${namaTahap(x.dari)}` : "";
-  if (x.jenis === "sinkron") return banyak ? `${angka(x.jumlah)} bidang pindah${ke} mengikuti spreadsheet` : [bidang, ` pindah${dari}${ke} mengikuti spreadsheet`];
-  return banyak ? `${x.nama} memindahkan ${angka(x.jumlah)} bidang${dari}${ke}` : [`${x.nama} memindahkan `, bidang, `${dari}${ke}`];
+  const apa = x.jumlah > 1 ? `${angka(x.jumlah)} bidang` : bidang;
+  if (x.jenis === "sinkron") return [apa, " pindah", x.dari ? ` dari ${namaTahap(x.dari, x.tahun)}` : "", x.ke ? ` ke ${namaTahap(x.ke, x.tahun)}` : "", " mengikuti spreadsheet"];
+  return [x.nama, " ", kalimatPindah(x, apa)];
 }
 
 // ================================================================ akun (admin)
