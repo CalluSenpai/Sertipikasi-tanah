@@ -79,6 +79,14 @@ export function nomorBerkas(...calon) {
   }
   return "";
 }
+// Berkas yang didaftarkan manual: kolom nomornya berisi "Manual 2026", nomornya ditulis di catatan sebagai "NB : 6456/2026"
+export function nomorDariCatatan(...catatan) {
+  for (const c of catatan) {
+    const m = bersih(c).match(/\bNB\s*[:.]?\s*(\d{2,6}\s*\/\s*20\d{2})/i);
+    if (m) return nomorBerkas(m[1]);
+  }
+  return "";
+}
 
 const KECIL = new Set(["dan", "di", "ke", "dari", "untuk", "yang", "atau", "dengan", "pada", "oleh", "depan", "seberang", "belakang", "samping"]);
 const SINGKATAN = new Set(["RT", "RW", "RTH", "TPU", "TPS", "TPA", "SD", "SDN", "SMP", "SMPN", "SLTPN", "SMA", "SMAN", "SMUN", "TK", "PAUD", "PKK", "PLN", "PDAM", "UPTD", "PSU", "PKL", "BLK", "KPP", "IPB", "BPK", "BNR", "BPBD", "PUPR", "PMI", "MAN", "MI", "MTS", "PT", "ROW", "SKB", "PSC", "ORARI", "KNPI", "LPM", "KORAMIL", "RSUD", "RSKIA", "BMU", "KPKN", "PGB", "RE", "KH", "BTM", "II", "III", "IV", "VI", "VII", "VIII", "IX", "XI", "XII", "XIII", "XIV", "XV", "VIP", "BCC", "AC"]);
@@ -468,6 +476,7 @@ export function olah(tabelKib, tabelStatus) {
     const luas = luasStatus ?? luasUkur ?? luasKib;
 
     const berkas = (st && st.nb) || (x && (x.nb2 || x.nb)) || "";
+    const nomor = berkas || (st ? nomorDariCatatan(b(s.bpn), b(s.proses), b(s.ket)) : "");
     const pos = st ? tahapDariPosisi(b(s.posisi), b(s.ket), Boolean(st.nb)) : tahapDariKib(a(k.status), a(k.detail));
     // KIB sudah bersertipikat tidak boleh turun gara-gara baris kertas kerja kosong
     if (st && x && x.selesai && pos.tahap === "kib_a") { pos.tahap = "sertipikat"; pos.rincian = "Terbit sebelum 2026"; }
@@ -504,7 +513,7 @@ export function olah(tabelKib, tabelStatus) {
     const kartu = {
       id, kib_id: kibId || null, peruntukan, jenis: jenisBidang(gunaStatus && !POLOS.test(gunaStatus) ? gunaStatus : `${gunaAsli} ${gunaAsli ? "" : alamat}`.trim(), a(k.kode)),
       luas: luas === null ? null : bulat2(luas), kelurahan: wil.kelurahan || null, kecamatan: wil.kecamatan || null,
-      tahap: pos.tahap, rincian: pos.rincian, nomor_berkas: berkas || null,
+      tahap: pos.tahap, rincian: pos.rincian, nomor_berkas: nomor || null,
       no_sertipikat: pos.tahap === "sertipikat" && /\d/.test(nosert) ? nosert : null, rinci,
     };
     kartu.sidik = sidik(JSON.stringify(kartu));
