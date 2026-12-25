@@ -54,6 +54,7 @@ const namaTahap = (t, tahun) => ({ kib_a: "KIB A", rencana: `Rencana ${tahun || 
 const bolehUbah = () => S.saya?.status === "aktif" && (S.saya.peran === "admin" || S.saya.peran === "petugas");
 const admin = () => S.saya?.status === "aktif" && S.saya.peran === "admin";
 const namaKib = (k) => k.kib || "Tanpa KIB ID";
+const berlabel = (label, nilai) => [label, " : ", h("b", {}, nilai || "-")]; // "Nomor Berkas : 39378/2026", tanda - kalau belum ada
 
 // Papan per tahun: 2026 langsung dari loket, tahun sesudahnya mulai dari rencana yang dipilih di KIB A
 const kolomPapan = (tahun) => TAHAP.filter((t) => t !== "kib_a" && (t !== "rencana" || tahun > TAHUN_AWAL));
@@ -600,7 +601,7 @@ const bacaSaring = (f, p, urutan, urutAwal) => Object.assign(f, { q: p.q || "", 
 
 // ================================================================ papan berkas per tahun
 
-const tinggiKartu = (lebarLajur) => (lebarLajur >= 260 ? 86 : 104); // termasuk jaraknya. Batas 260 sama dengan di gaya.css
+const TINGGI = 104; // tinggi satu kartu termasuk jaraknya
 const URUTAN = {
   terakhir: ["Terakhir digeser", (a, b) => b.pada - a.pada || a.urut - b.urut],
   kib: ["KIB ID", (a, b) => a.urut - b.urut || susunan.compare(a.id, b.id)],
@@ -613,7 +614,7 @@ const URUTAN = {
 class Lajur {
   constructor(tahap, tahun, papan) {
     this.tahap = tahap; this.tahun = tahun; this.papan = papan;
-    this.maya = new DaftarMaya({ buat: (k) => h("button.kartu", { type: "button", data: { id: k.id } }), isi: papan.isiKartu, tinggi: () => tinggiKartu(this.el.clientWidth) });
+    this.maya = new DaftarMaya({ buat: (k) => h("button.kartu", { type: "button", data: { id: k.id } }), isi: papan.isiKartu, tinggi: () => TINGGI });
     this.kosong = h("p.kosong", { hidden: true });
     this.gulir = h("div.gulir", { tabindex: "-1" }, this.kosong, this.maya.isi);
     this.jumlah = h("span.angka"); this.nama = h("h2"); this.luas = h("span"); this.semua = h("button.tautan", { type: "button", onclick: () => papan.pilihSemua(this) }, "Pilih semua");
@@ -640,7 +641,7 @@ function HalamanPapan(param, tahun) {
   const f = { ...SARING_KOSONG, urut: "terakhir" };
   const papan = { modePilih: false, pilih: new Set(), terakhirDipilih: null };
   papan.isiKartu = (el, k) => {
-    ganti(el, h("span.kib", {}, namaKib(k)), h("span.nomor", { title: k.berkas ? "Nomor berkas" : null }, k.berkas || (DI_BPN.includes(k.tahap) ? "Belum bernomor" : "")), h("span.guna", {}, rapat(k.guna)), h("span.luas", {}, m2(k.luas)));
+    ganti(el, h("span.kib", {}, berlabel("KIB ID", k.kib)), h("span.nomor", {}, berlabel("Nomor Berkas", k.berkas)), h("span.guna", {}, rapat(k.guna)), h("span.luas", {}, m2(k.luas)));
     el.classList.toggle("dipilih", papan.pilih.has(k.id));
     el.classList.toggle("dibuka", laciTerbuka === k.id);
     if (papan.modePilih) el.setAttribute("aria-pressed", String(papan.pilih.has(k.id))); else el.removeAttribute("aria-pressed");
@@ -717,7 +718,7 @@ function HalamanPapan(param, tahun) {
     const kotak = g.el.getBoundingClientRect();
     g.ox = g.x0 - kotak.left; g.oy = g.y0 - kotak.top;
     g.hantu = g.el.cloneNode(true);
-    g.hantu.className = `kartu hantu${tinggiKartu(lajur[g.dari].el.clientWidth) < 100 ? " lebar" : ""}`; g.hantu.style.width = `${kotak.width}px`; g.hantu.removeAttribute("data-id"); g.hantu.setAttribute("aria-hidden", "true");
+    g.hantu.className = `kartu hantu${lajur[g.dari].el.clientWidth >= 260 ? " lebar" : ""}`; g.hantu.style.width = `${kotak.width}px`; g.hantu.removeAttribute("data-id"); g.hantu.setAttribute("aria-hidden", "true");
     if (g.ids.length > 1) g.hantu.append(h("span.jumlah", {}, format0.format(g.ids.length)));
     document.body.append(g.hantu);
     document.body.classList.add("sedang-geser");
@@ -862,9 +863,9 @@ function HalamanKib(param) {
     el.kunci = kunci;
     const cek = bisaDipilih(k) && h("input", { type: "checkbox", checked: p.pilih.has(k.id), "aria-label": `Pilih ${namaKib(k)}, ${k.guna}` });
     const tanda = h("i", { "aria-hidden": "true" });
-    ganti(el, h("label.cek", { role: "cell" }, cek), h("span.kib.angka", { role: "cell" }, namaKib(k)), h("span.guna", { role: "cell" }, h("button", { type: "button" }, k.guna)),
+    ganti(el, h("label.cek", { role: "cell" }, cek), h("span.kib.angka", { role: "cell" }, h("span.label-hp", {}, "KIB ID : "), k.kib || "-"), h("span.guna", { role: "cell" }, h("button", { type: "button" }, k.guna)),
       h("span.kel", { role: "cell" }, k.kel), h("span.kec", { role: "cell" }, k.kec), h("span.luas.angka", { role: "cell" }, k.luas === null ? "" : m2(k.luas)),
-      h("span.berkas.angka", { role: "cell" }, k.berkas || ""), h("span.ket", { role: "cell", data: { tahap: k.tahap }, title: posisiSingkat(k) }, tanda, h("span", {}, posisiSingkat(k))));
+      h("span.berkas.angka", { role: "cell" }, h("span.label-hp", {}, "Nomor Berkas : "), k.berkas || "-"), h("span.ket", { role: "cell", data: { tahap: k.tahap }, title: posisiSingkat(k) }, tanda, h("span", {}, posisiSingkat(k))));
   }
   const maya = new DaftarMaya({ buat: buatBaris, isi: isiBaris, tinggi: () => (layarSempit.matches ? 98 : 42), sela: 8 });
   const cekSemua = h("input", { type: "checkbox", "aria-label": "Pilih semua yang tampil", onchange: () => { for (const k of maya.daftar) if (bisaDipilih(k)) cekSemua.checked ? p.pilih.add(k.id) : p.pilih.delete(k.id); gambarPilihan(); } });
@@ -1025,7 +1026,7 @@ function isiLaci(d) {
   const r = d?.bidang.rinci || {};
   kotakPosisi = h("div");
   const kepala = h("div.laci-kepala", {},
-    h("div", {}, h("p.redup.angka", {}, [k.kib ? `KIB ${k.kib}` : namaKib(k), k.berkas && `berkas ${k.berkas}`].filter(Boolean).join(", ")), h("h2", {}, k.guna),
+    h("div", {}, h("p.nomor-laci", {}, berlabel("KIB ID", k.kib)), h("p.nomor-laci", {}, berlabel("Nomor Berkas", k.berkas)), h("h2", {}, k.guna),
       h("p", {}, k.kel === BELUM_DIISI && k.kec === BELUM_DIISI ? "Lokasi belum diisi" : [k.kel, k.kec].filter((x) => x !== BELUM_DIISI).join(", "))),
     h("button.tombol.polos.kecil", { type: "button", onclick: tutupLaci }, "Tutup"));
 
@@ -1035,7 +1036,7 @@ function isiLaci(d) {
     h("section", {}, kotakPosisi),
     h("section", {}, daftarFakta([
       ["Luas", luasLain ? `${m2(k.luas)} (${luasLain})` : m2(k.luas)],
-      ["Nomor berkas", k.berkas], ["No. sertipikat", d?.bidang.no_sertipikat], ["Proses", r.keterangan_proses], ["Catatan BPN", r.catatan_bpn],
+      ["No. sertipikat", d?.bidang.no_sertipikat], ["Proses", r.keterangan_proses], ["Catatan BPN", r.catatan_bpn],
       ["Peta", r.link_maps?.startsWith("https://") && h("a", { href: r.link_maps, target: "_blank", rel: "noopener noreferrer" }, "Buka Google Maps")],
     ])),
   ];
